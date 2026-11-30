@@ -25,9 +25,9 @@
 #                             while the server runs: the time a calculation
 #                             may take, the time a request waits, the
 #                             calculations at a time, the threads, memory
-#                             and niceness of one tet. The server reads it
-#                             again whenever it changes
-#                             (/usr/local/etc/tet-web.conf)
+#                             and niceness of one tet, the addresses of the
+#                             owner. The server reads it again whenever it
+#                             changes (/usr/local/etc/tet-web.conf)
 # tet_web_cache_mb (number):  the most memory for kept results in MiB; it is
 #                             used as the results come, not set aside (1024)
 # tet_web_revision (text):    shown by the page and by /stats ()
@@ -35,6 +35,15 @@
 #                             and of their clients over a restart; set it
 #                             empty and they begin at 0 with every start
 #                             (/var/db/tet-web/counter)
+# tet_web_journal (path):     the file that keeps the requests, with what
+#                             their senders said of themselves, for the
+#                             views of the server (tet-webctl summary); set
+#                             it empty and the views begin anew with every
+#                             start (/var/db/tet-web/journal)
+# tet_web_history (number):   how many requests the views have (100000)
+# tet_web_history_mb (number): the most memory for them in MiB (128)
+# tet_web_journal_mb (number): the size in MiB at which the journal is
+#                             turned over; one older file stays (64)
 # tet_web_log (path):         the log (/var/log/tet-web.log)
 
 . /etc/rc.subr
@@ -55,11 +64,18 @@ load_rc_config $name
 : ${tet_web_cache_mb:="1024"}
 : ${tet_web_revision:=""}
 : ${tet_web_counter="/var/db/tet-web/counter"}
+: ${tet_web_journal="/var/db/tet-web/journal"}
+: ${tet_web_history:="100000"}
+: ${tet_web_history_mb:="128"}
+: ${tet_web_journal_mb:="64"}
 : ${tet_web_log:="/var/log/tet-web.log"}
 
 tet_web_env="TET_WEB_LISTEN=${tet_web_listen} TET_WEB_TET=${tet_web_tet} \
 TET_WEB_CONFIG=${tet_web_config} TET_WEB_CACHE_MB=${tet_web_cache_mb} \
-TET_WEB_REVISION=${tet_web_revision} TET_WEB_COUNTER=${tet_web_counter}"
+TET_WEB_REVISION=${tet_web_revision} TET_WEB_COUNTER=${tet_web_counter} \
+TET_WEB_JOURNAL=${tet_web_journal} TET_WEB_HISTORY=${tet_web_history} \
+TET_WEB_HISTORY_MB=${tet_web_history_mb} \
+TET_WEB_JOURNAL_MB=${tet_web_journal_mb}"
 if [ -x "${tet_web_sm}" ]; then
 	tet_web_env="${tet_web_env} TET_WEB_SM=${tet_web_sm}"
 fi

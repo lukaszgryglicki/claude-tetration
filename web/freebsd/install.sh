@@ -23,6 +23,9 @@
 #   /usr/local/etc/caddy/Caddyfile;
 #   /usr/local/etc/tet-web.conf, the settings of the server: only when there
 #   is none, so that what was set there stays;
+#   /var/db/tet-web/journal, the requests that the views of the server show
+#   (tet-webctl summary): only when there is none, from the log up to now,
+#   so that the views have what was asked before the server kept a journal;
 #   /etc/rc.conf: tet_web_*, caddy_*, portacl_*;
 #   /etc/pf.conf: the lines marked "# tet-web" (ports 80, and 443 for a
 #   domain).
@@ -84,8 +87,16 @@ if ! pw usershow tetweb >/dev/null 2>&1; then
     pw useradd tetweb -c "tet web page and API" -d /nonexistent -s /usr/sbin/nologin
 fi
 
-# The counts of the requests and of their clients outlive a restart here.
+# The counts of the requests and of their clients outlive a restart here,
+# and so do the requests themselves: the journal of the server.
 install -d -m 0755 -o tetweb -g tetweb /var/db/tet-web
+if sysrc -qn tet_web_journal >/dev/null 2>&1; then
+    journal=$(sysrc -qn tet_web_journal)
+else
+    journal=/var/db/tet-web/journal
+fi
+log=$(sysrc -qn tet_web_log 2>/dev/null || true)
+log=${log:-/var/log/tet-web.log}
 
 say "installing tet, tet-web and the service files"
 install -m 0755 -o root -g wheel "$tet" /usr/local/bin/tet
@@ -107,8 +118,57 @@ else
 fi
 sysrc tet_web_enable=YES tet_web_revision="$revision" >/dev/null
 
+say "stopping tet-web"
+service tet_web stop >/dev/null 2>&1 || true
+# The calculations end with the server: its guard sees to that, and takes
+# a moment. Whatever runs as its user after that was left by a server of
+# before that did not end them, and is ended here.
+for attempt in $(jot 6); do
+    [ -n "$(pgrep -u tetweb || true)" ] || break
+    sleep 0.5
+done
+left=$(pgrep -u tetweb || true)
+if [ -n "$left" ]; then
+    say "ending what the server left running:" $left
+    kill $left 2>/dev/null || true
+    sleep 2
+    for pid in $(pgrep -u tetweb || true); do
+        kill -KILL "$pid" 2>/dev/null || true
+    done
+fi
+
+# The log up to now becomes the journal, once: the views of the server then
+# have what was asked before it kept one. Who asked is in a log; what the
+# senders said of themselves is not. The parts of the log are read from
+# the oldest one: tet-web.log.9.bz2 ... tet-web.log.0.bz2, and the log.
+# Root reads the log, which is root's alone, and the user of the server
+# writes the journal: root makes no file in a directory that is that
+# user's, where a name can be made to lead anywhere.
+case "$journal" in
+    "" | *[!A-Za-z0-9/._-]*) importable=no ;;
+    /*) importable=yes ;;
+    *) importable=no ;;
+esac
+if [ "$importable" = yes ] && [ ! -e "$journal" ] && [ -e "$log" ]; then
+    say "the log up to now becomes the journal $journal"
+    parts=$(ls "$log".* 2>/dev/null |
+        sed -n 's|^.*\.\([0-9][0-9]*\)\(\.bz2\)\{0,1\}$|\1 &|p' | sort -rn | cut -d' ' -f2-)
+    if for part in $parts "$log"; do
+        case "$part" in
+            *.bz2) bzcat "$part" ;;
+            *) cat "$part" ;;
+        esac
+    done | su -m tetweb -c "sh -c 'cd / && umask 077 && /usr/local/bin/tet-web --import-log > \"\$1.new\" && mv \"\$1.new\" \"\$1\"' import '$journal'"; then
+        :
+    else
+        # (the server is not kept from starting by its history)
+        say "the log could not be read as a journal: the views begin now"
+        su -m tetweb -c "rm -f '$journal.new'" || true
+    fi
+fi
+
 say "starting tet-web"
-service tet_web restart
+service tet_web start
 ready=no
 for attempt in $(jot 20); do
     if [ "$(fetch -q -o - http://127.0.0.1:8080/healthz 2>/dev/null)" = ok ]; then
@@ -140,6 +200,11 @@ if [ -e "$caddyfile" ] && ! cmp -s "$caddyfile" "$caddyfile.sample" &&
     fail "$caddyfile is somebody else's configuration; add the site of $here by hand"
 fi
 if ! cmp -s "$wanted" "$caddyfile"; then
+    # A file that the proxy does not take as its configuration is not put
+    # in the place of one that it does.
+    if ! refused=$(caddy adapt --config "$wanted" --adapter caddyfile 2>&1 >/dev/null); then
+        fail "caddy does not take the new configuration, and $caddyfile stays: $refused"
+    fi
     say "writing $caddyfile for the site $site"
     # Caddy, as www, reads it; nobody else has to.
     install -m 0640 -o root -g www "$wanted" "$caddyfile"

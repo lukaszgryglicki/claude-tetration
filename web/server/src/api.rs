@@ -342,16 +342,25 @@ impl Outcome {
     pub fn logged(&self) -> String {
         match self {
             Outcome::Value { re, im, .. } => format!(" = {} {}", brief(re, 100), brief(im, 100)),
-            Outcome::Output { text, files, .. } => format!(
-                " = {} line(s), {} file(s): {}",
+            Outcome::Output {
+                text, files, clean, ..
+            } => format!(
+                " = {} line(s), {} file(s){}: {}",
                 text.lines().count(),
                 files.len(),
+                // (an input that ended with an error: the page shows the
+                // run with the status of a page, the log has it here)
+                if *clean { "" } else { UNCLEAN },
                 brief(text.lines().next().unwrap_or(""), 100)
             ),
             other => format!(": {}", brief(&other.error().unwrap_or_default(), 300)),
         }
     }
 }
+
+/// What the log says of a run of `symbolic-math` in which an input ended
+/// with an error.
+pub const UNCLEAN: &str = ", with an error";
 
 /// A text for a line of the log: of a long one the beginning, and its
 /// length.

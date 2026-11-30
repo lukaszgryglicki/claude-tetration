@@ -1,5 +1,13 @@
 //! Running `tet`: a bounded number of computations at a time, each a child
 //! process with a deadline, which ends with this server at the latest.
+//!
+//! Nothing that a computation starts may outlive its time limit. Four
+//! things see to that, each for the case that the one before it fails:
+//! the server stops the process group of a computation at the limit; the
+//! kernel ends a child whose server has ended (Linux, FreeBSD); the guard
+//! (`guard.rs`) ends the groups that are left when the server is gone; and
+//! the kernel allows a computation, and everything that it starts, only so
+//! much processor time (`cpu_cap`).
 
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
@@ -7,6 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::api::{Job, Outcome};
+use crate::guard::Guard;
 use crate::settings::Shared;
 
 /// The most that is kept of what a child writes: about eight million
@@ -69,6 +78,9 @@ pub(crate) mod limits {
 
     /// `PRIO_PROCESS`, and 0 for the calling process.
     const PROCESS: (c_int, c_int) = (0, 0);
+    /// `RLIMIT_CPU` and `RLIMIT_CORE`, on Linux, FreeBSD and macOS.
+    const PROCESSOR_TIME: c_int = 0;
+    const CORE: c_int = 4;
     /// `SIGKILL`.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     const KILL: c_int = 9;
@@ -124,16 +136,22 @@ pub(crate) mod limits {
         ADDRESS_SPACE.is_some()
     }
 
-    pub fn apply(command: &mut Command, memory: Option<u64>, nice: Option<i32>) {
+    /// `cpu`: the seconds of processor time after which the kernel ends
+    /// the child, and each process that the child starts: the time at
+    /// which it says why (`SIGXCPU`), and the one at which it does not
+    /// (`SIGKILL`), for a process that has not ended at the first.
+    pub fn apply(
+        command: &mut Command,
+        memory: Option<u64>,
+        nice: Option<i32>,
+        cpu: Option<(u64, u64)>,
+    ) {
         extern "C" {
             fn getppid() -> c_int;
         }
         let server = std::process::id();
-        let set = move |resource: c_int, value: u64| {
-            let limit = Limit {
-                soft: value,
-                hard: value,
-            };
+        let set = move |resource: c_int, soft: u64, hard: u64| {
+            let limit = Limit { soft, hard };
             // SAFETY: `setrlimit` reads the two words of the struct, whose
             // layout is that of `struct rlimit` on 64-bit Linux and FreeBSD.
             if unsafe { setrlimit(resource, &limit) } == 0 {
@@ -157,8 +175,13 @@ pub(crate) mod limits {
                     // already stays as it is.
                     let _ = setpriority(PROCESS.0, PROCESS.1, nice);
                 }
+                // A child that the kernel ends leaves no file of its memory.
+                let _ = set(CORE, 0, 0);
+                if let Some((told, ended)) = cpu {
+                    set(PROCESSOR_TIME, told, ended)?;
+                }
                 match (ADDRESS_SPACE, memory) {
-                    (Some(resource), Some(bytes)) => set(resource, bytes),
+                    (Some(resource), Some(bytes)) => set(resource, bytes, bytes),
                     _ => Ok(()),
                 }
             });
@@ -172,10 +195,105 @@ pub(crate) mod limits {
         false
     }
 
-    pub fn apply(_: &mut std::process::Command, _: Option<u64>, _: Option<i32>) {}
+    pub fn apply(
+        _: &mut std::process::Command,
+        _: Option<u64>,
+        _: Option<i32>,
+        _: Option<(u64, u64)>,
+    ) {
+    }
 }
 
 pub use limits::memory_supported;
+
+/// The processor time that the kernel allows a computation which may take
+/// `timeout` and runs `threads` threads at a time, in seconds: the time at
+/// which it ends the computation and says why, and the time at which it
+/// ends it without a word.
+///
+/// The first is twice what the computation can use within its limit, and a
+/// minute. The server stops a computation at its limit long before; this
+/// is the bound that holds without the server, and for everything that
+/// the computation starts. Twice, because the limit of a computation that
+/// runs may still be raised.
+///
+/// The second is a little later: a kernel that finds a process beyond
+/// both ends it without saying why, and it may look only once a second,
+/// in which a computation of many threads uses many seconds.
+pub(crate) fn cpu_cap(timeout: Duration, threads: u64) -> (u64, u64) {
+    /// (more than any time, and a number that every system takes)
+    const MOST: u64 = 1 << 62;
+    let threads = threads.max(1);
+    let told = timeout
+        .as_secs()
+        .saturating_mul(2)
+        .saturating_mul(threads)
+        .saturating_add(60)
+        .min(MOST);
+    let ended = told.saturating_add(threads.saturating_mul(10)).min(MOST);
+    (told, ended)
+}
+
+/// The processors of this machine.
+pub(crate) fn processors() -> u64 {
+    std::thread::available_parallelism().map_or(1, |count| count.get() as u64)
+}
+
+/// The threads of a `tet` that is told `setting` as its `TET_MT`: one
+/// without it, and with 1 as many as there are processors.
+pub(crate) fn threads_of(setting: Option<u64>) -> u64 {
+    match setting {
+        None => 1,
+        Some(1) => processors(),
+        Some(threads) => threads,
+    }
+}
+
+/// The child leads a process group of its own, so that it is stopped with
+/// everything that it started.
+#[cfg(unix)]
+pub(crate) fn own_group(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+}
+
+#[cfg(not(unix))]
+pub(crate) fn own_group(_: &mut Command) {}
+
+/// Ends the child with the processes that it started, and waits for it.
+pub(crate) fn stop(child: &mut Child) {
+    if let Ok(group) = i32::try_from(child.id()) {
+        crate::guard::end_group(group);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Whether the kernel ended the child because it had used the processor
+/// time that it was allowed (`SIGXCPU`, the signal 24 on Linux, FreeBSD
+/// and macOS).
+#[cfg(unix)]
+pub(crate) fn out_of_processor_time(status: &std::process::ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal() == Some(24)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn out_of_processor_time(_: &std::process::ExitStatus) -> bool {
+    false
+}
+
+/// The outcome of a computation that the kernel ended for its processor
+/// time. That happens to one whose limit was raised, while it ran, to more
+/// than twice what it was: it had the time that it ran, which is less than
+/// the server allows now, so that the same request is calculated again,
+/// with the processor time of the limit of then.
+pub(crate) fn out_of_time(started: Instant, settings: &Shared) -> Outcome {
+    let ran = started.elapsed().as_secs();
+    Outcome::Timeout {
+        limit: ran.min(settings.now().timeout.as_secs()),
+    }
+}
 
 /// Everything a pipe delivers, of which the first sixteen megabytes are
 /// kept, and whether there was more.
@@ -229,7 +347,7 @@ impl Runner {
     /// Runs `tet` for the job and reads what it printed. The settings are
     /// those of the moment: the threads, the memory and the niceness when
     /// the child starts, the time limit for as long as it runs.
-    pub fn run(&self, job: &Job, settings: &Shared) -> Outcome {
+    pub fn run(&self, job: &Job, settings: &Shared, guard: &Guard) -> Outcome {
         let failed = |message: String| Outcome::Failed { message };
         let now = settings.now();
         let mut command = Command::new(&self.tet);
@@ -243,12 +361,16 @@ impl Runner {
         if let Some(threads) = now.threads {
             command.env("TET_MT", threads.to_string());
         }
-        limits::apply(&mut command, now.memory, now.nice);
+        let cpu = cpu_cap(now.timeout, threads_of(now.threads));
+        limits::apply(&mut command, now.memory, now.nice, Some(cpu));
+        own_group(&mut command);
         let started = Instant::now();
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => return failed(format!("tet could not be started: {error}")),
         };
+        // (until the child has ended and was waited for)
+        let _watched = guard.watch(child.id());
         let (stdout, stderr) = (
             collected(child.stdout.take()),
             collected(child.stderr.take()),
@@ -256,18 +378,19 @@ impl Runner {
         let status = match exited(&mut child, started, || settings.now().timeout) {
             Ok((Some(status), _)) => status,
             Ok((None, limit)) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop(&mut child);
                 return Outcome::Timeout {
                     limit: limit.as_secs(),
                 };
             }
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop(&mut child);
                 return failed(format!("tet could not be waited for: {error}"));
             }
         };
+        if out_of_processor_time(&status) {
+            return out_of_time(started, settings);
+        }
         let seconds = started.elapsed().as_secs_f64();
         let (stdout, more) = stdout.join().unwrap_or_default();
         let (stderr, _) = stderr.join().unwrap_or_default();
@@ -316,6 +439,51 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_processor_time_of_a_computation_is_twice_what_it_can_use_and_a_minute() {
+        let minute = Duration::from_secs(60);
+        assert_eq!(cpu_cap(minute, 1), (180, 190));
+        assert_eq!(cpu_cap(Duration::from_secs(6 * 3600), 2), (86_460, 86_480));
+        assert_eq!(cpu_cap(minute, 16), (1_980, 2_140));
+        // (no threads are one, as a computation is at least one)
+        assert_eq!(cpu_cap(minute, 0), cpu_cap(minute, 1));
+        // A limit beyond any time is a number that every system takes.
+        let (told, ended) = cpu_cap(Duration::from_secs(u64::MAX), 64);
+        assert_eq!((told, ended), (1 << 62, 1 << 62));
+        // A tet that is told nothing runs one thread; one that is told 1
+        // takes every processor, and one that is told more takes those.
+        assert_eq!(threads_of(None), 1);
+        assert_eq!(threads_of(Some(1)), processors());
+        assert_eq!(threads_of(Some(3)), 3);
+        assert!(processors() >= 1);
+    }
+
+    /// The kernel says why it ends a process that has used its processor
+    /// time, when the time at which it does so without a word is later:
+    /// that is how the server knows a time limit from a failure.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_uses_up_its_processor_time_is_ended_and_the_server_knows_why() {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "while :; do :; done"])
+            .stdin(Stdio::null());
+        let (told, ended) = (1, 11);
+        limits::apply(&mut command, None, None, Some((told, ended)));
+        let started = Instant::now();
+        let mut child = command.spawn().expect("a shell");
+        let status = child.wait().expect("the end of the shell");
+        assert!(out_of_processor_time(&status), "{status}");
+        assert!(started.elapsed() >= Duration::from_millis(900));
+        // One that ends by itself, or is ended otherwise, did not.
+        let fine = Command::new("/bin/sh").args(["-c", "exit 3"]).status();
+        assert!(!out_of_processor_time(&fine.expect("a shell")));
+        let killed = Command::new("/bin/sh")
+            .args(["-c", "kill -KILL $$"])
+            .status();
+        assert!(!out_of_processor_time(&killed.expect("a shell")));
+    }
 
     #[test]
     fn slots_are_taken_at_once_or_not_at_all() {

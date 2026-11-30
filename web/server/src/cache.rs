@@ -80,7 +80,25 @@ enum Entry {
         outcome: Arc<Outcome>,
         bytes: usize,
         used: u64,
+        /// What the views say of the entry.
+        told: Told,
     },
+}
+
+/// How an entry was used: for the views, not for the cache itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Told {
+    /// How often the outcome was found here.
+    pub hits: u64,
+    /// When it was kept and when it was found last, in seconds since 1970.
+    pub made: u64,
+    pub last: u64,
+}
+
+fn clock() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 #[derive(Default)]
@@ -127,6 +145,15 @@ fn cost(key: &str, outcome: &Outcome) -> usize {
 pub enum Listed {
     /// The outcome of a computation that ended.
     Kept(Arc<Outcome>),
+    /// A computation under way, and when it was asked for first.
+    Running(Instant),
+}
+
+/// An entry as the views of the cache show it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Surveyed {
+    /// A kept outcome, what it costs in bytes, and how it was used.
+    Kept(Arc<Outcome>, usize, Told),
     /// A computation under way, and when it was asked for first.
     Running(Instant),
 }
@@ -243,6 +270,33 @@ impl Cache {
         listed
     }
 
+    /// Every entry with its key, what it costs and how it was used, in no
+    /// order.
+    pub fn surveyed(&self) -> Vec<(String, Surveyed)> {
+        let state = self.state();
+        state
+            .entries
+            .iter()
+            .map(|(key, entry)| {
+                let surveyed = match entry {
+                    Entry::Kept {
+                        outcome,
+                        bytes,
+                        told,
+                        ..
+                    } => Surveyed::Kept(outcome.clone(), *bytes, *told),
+                    Entry::Running(running) => Surveyed::Running(running.asked),
+                };
+                (key.clone(), surveyed)
+            })
+            .collect()
+    }
+
+    /// The most bytes that the kept entries may cost.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
     /// What there is for `key`: the kept outcome, the computation under
     /// way, or the ticket for a computation that is entered by this call.
     pub fn find(self: &Arc<Cache>, key: &str) -> Found {
@@ -252,10 +306,17 @@ impl Cache {
             state.tick += 1;
             let tick = state.tick;
             match state.entries.get_mut(key) {
-                Some(Entry::Kept { outcome, used, .. }) => {
+                Some(Entry::Kept {
+                    outcome,
+                    used,
+                    told,
+                    ..
+                }) => {
                     state.order.remove(used);
                     *used = tick;
                     state.order.insert(tick, key.to_string());
+                    told.hits += 1;
+                    told.last = clock();
                     Found::Kept(outcome.clone())
                 }
                 Some(Entry::Running(running)) => Found::Running(running.clone()),
@@ -295,6 +356,7 @@ impl Cache {
                 outcome: kept,
                 bytes,
                 used,
+                ..
             }) if Arc::ptr_eq(kept, outcome) => (*bytes, *used),
             _ => return,
         };
@@ -314,12 +376,18 @@ impl Cache {
                 let used = state.tick;
                 state.order.insert(used, key.to_string());
                 state.bytes += bytes;
+                let now = clock();
                 state.entries.insert(
                     key.to_string(),
                     Entry::Kept {
                         outcome: outcome.clone(),
                         bytes,
                         used,
+                        told: Told {
+                            hits: 0,
+                            made: now,
+                            last: now,
+                        },
                     },
                 );
                 while state.bytes > self.limit {
@@ -471,6 +539,49 @@ mod tests {
         }
         let keys: Vec<String> = cache.listed().into_iter().map(|(key, _)| key).collect();
         assert_eq!(keys, ["b", "c", "a", "z", "y"]);
+    }
+
+    #[test]
+    fn the_survey_says_how_each_entry_was_used() {
+        let cache = Arc::new(Cache::new(1 << 20));
+        assert_eq!((cache.limit(), cache.surveyed()), (1 << 20, vec![]));
+        let before = clock();
+        for key in ["a", "b"] {
+            ask(&cache, key, LONG, move || value(key));
+        }
+        for _ in 0..3 {
+            ask(&cache, "a", LONG, || value("again"));
+        }
+        let Found::New(ticket) = cache.find("z") else {
+            panic!("z is new");
+        };
+        let survey = || {
+            let mut surveyed = cache.surveyed();
+            surveyed.sort_by(|a, b| a.0.cmp(&b.0));
+            surveyed
+        };
+        let surveyed = survey();
+        let keys: Vec<&str> = surveyed.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(keys, ["a", "b", "z"]);
+        let kept = |index: usize| match &surveyed[index].1 {
+            Surveyed::Kept(outcome, bytes, told) => (outcome.clone(), *bytes, *told),
+            other => panic!("{other:?}"),
+        };
+        // What was found three times says so, and when.
+        let (outcome, bytes, told) = kept(0);
+        assert_eq!((&*outcome, bytes, told.hits), (&value("a"), 2 + 2 + 256, 3));
+        assert!(told.made >= before && told.last >= told.made);
+        // What nobody asked for again was used when it was kept.
+        let (_, _, told) = kept(1);
+        assert_eq!((told.hits, told.last), (0, told.made));
+        assert!(matches!(surveyed[2].1, Surveyed::Running(_)));
+        // A survey is no use of an entry: the counters and the order stay.
+        assert_eq!(survey(), surveyed);
+        assert_eq!(cache.counts().hits, 3);
+        let listed: Vec<String> = cache.listed().into_iter().map(|(key, _)| key).collect();
+        assert_eq!(listed, ["b", "a", "z"]);
+        ticket.finish(value("done"));
+        assert!(matches!(survey()[2].1, Surveyed::Kept(_, _, told) if told.hits == 0));
     }
 
     #[test]

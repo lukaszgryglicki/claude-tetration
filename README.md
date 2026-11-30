@@ -1166,7 +1166,10 @@ log, the installation on FreeBSD behind Caddy with HTTPS, and the
 administration of the installed service with `web/ctl.sh`: start, stop and
 status, the time limit of a calculation, which can be changed while the
 server runs, the log of what was asked for and what was returned, and the
-certificate.
+certificate. It also says how no calculation outlives its time limit,
+whatever happens to the server, and what the server keeps about its
+requests and shows to its own machine: who asks, with what, from where,
+for what, how often and how long it takes (`web/ctl.sh summary`).
 
 ---
 

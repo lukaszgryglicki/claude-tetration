@@ -7,7 +7,12 @@
 @SITE@ {
 	encode zstd gzip
 	header Strict-Transport-Security "max-age=31536000"
-	reverse_proxy 127.0.0.1:8080
+	# The server keeps, for its views, how each request came: the protocol
+	# and the encryption. What a client says of them itself is replaced.
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Request-Proto {http.request.proto}
+		header_up X-Request-Tls {http.request.tls.version}
+	}
 }
 
 # Whatever else arrives by plain HTTP, as for the bare address, is sent to

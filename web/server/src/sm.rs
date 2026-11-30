@@ -17,7 +17,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::api::{json_string, shell_quoted, Format, Outcome, Pending, Rejected, Written};
-use crate::run::{exited, limits};
+use crate::guard::Guard;
+use crate::run::{exited, limits, stop};
 use crate::settings::Shared;
 
 /// The longest text of inputs: it travels in the address of a request.
@@ -483,7 +484,7 @@ fn confine(command: &mut Command) {
     const CORE: c_int = 4;
     // The program and the `tet` processes that it starts are one group, so
     // that the time limit ends all of them.
-    command.process_group(0);
+    crate::run::own_group(command);
     // SAFETY: the closure runs in the child between fork and exec and only
     // makes system calls.
     unsafe {
@@ -504,24 +505,6 @@ fn confine(command: &mut Command) {
 
 #[cfg(not(unix))]
 fn confine(_: &mut Command) {}
-
-/// Ends the program with the processes that it started.
-fn stop(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    {
-        extern "C" {
-            fn kill(pid: std::os::raw::c_int, signal: std::os::raw::c_int) -> std::os::raw::c_int;
-        }
-        if let Ok(group) = std::os::raw::c_int::try_from(child.id()) {
-            // SAFETY: a signal to the group of the child, which is its own.
-            unsafe {
-                kill(-group, 9);
-            }
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
 
 /// What `program` prints when it is asked for one of its texts.
 fn told(program: &str, option: &str) -> Result<String, String> {
@@ -554,7 +537,11 @@ impl Runner {
             constants: told(&program, "--constants")?,
             units: told(&program, "--units")?,
             path: path.join(":"),
-            work: std::env::temp_dir().join(format!("tet-web-sm-{}", std::process::id())),
+            work: std::env::temp_dir().join(format!(
+                "{}{}",
+                crate::guard::SWEPT,
+                std::process::id()
+            )),
             program,
         })
     }
@@ -589,20 +576,26 @@ impl Runner {
     }
 
     /// Runs the program on the inputs and reads what it printed and wrote.
-    pub fn run(&self, program: &Program, settings: &Shared) -> Outcome {
+    pub fn run(&self, program: &Program, settings: &Shared, guard: &Guard) -> Outcome {
         let failed = |message: String| Outcome::Failed { message };
         let directory = match self.directory() {
             Ok(directory) => directory,
             Err(error) => return failed(format!("no directory for the run: {error}")),
         };
-        let outcome = self.run_in(&directory, program, settings);
+        let outcome = self.run_in(&directory, program, settings, guard);
         let _ = std::fs::remove_dir_all(&directory);
         // (only when no other run has its directory there)
         let _ = std::fs::remove_dir(&self.work);
         outcome
     }
 
-    fn run_in(&self, directory: &Path, program: &Program, settings: &Shared) -> Outcome {
+    fn run_in(
+        &self,
+        directory: &Path,
+        program: &Program,
+        settings: &Shared,
+        guard: &Guard,
+    ) -> Outcome {
         let failed = |message: String| Outcome::Failed { message };
         let now = settings.now();
         // What the program prints, errors among its results as they come.
@@ -623,13 +616,17 @@ impl Runner {
             .stdin(Stdio::piped())
             .stdout(Stdio::from(out))
             .stderr(Stdio::from(err));
-        limits::apply(&mut command, now.memory, now.nice);
+        // (the program may use every processor, and so may each `tet` that it starts)
+        let cpu = crate::run::cpu_cap(now.timeout, crate::run::processors());
+        limits::apply(&mut command, now.memory, now.nice, Some(cpu));
         confine(&mut command);
         let started = Instant::now();
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => return failed(format!("symbolic-math could not be started: {error}")),
         };
+        // (until the program, and what it started, has ended)
+        let _watched = guard.watch(child.id());
         // The inputs are shorter than a pipe holds: writing them never waits.
         if let Some(mut input) = child.stdin.take() {
             let _ = input.write_all(program.text.as_bytes());
@@ -652,6 +649,9 @@ impl Runner {
                 return failed(format!("symbolic-math could not be waited for: {error}"));
             }
         };
+        if crate::run::out_of_processor_time(&status) {
+            return crate::run::out_of_time(started, settings);
+        }
         let seconds = started.elapsed().as_secs_f64();
         let mut text = Vec::new();
         let read = File::open(&printed)

@@ -23,16 +23,21 @@ pub struct Settings {
     pub memory: Option<u64>,
     /// The niceness of a child; `None` leaves it that of the server.
     pub nice: Option<i32>,
+    /// The addresses of the owner of the server: whole ones, beginnings
+    /// that end with a `.` or a `:`, networks (`views::pattern`). The
+    /// views can leave their requests out.
+    pub own: Vec<String>,
 }
 
 /// The names of these settings, in the environment and in the file.
-pub const NAMES: [&str; 6] = [
+pub const NAMES: [&str; 7] = [
     "TET_WEB_WAIT",
     "TET_WEB_TIMEOUT",
     "TET_WEB_JOBS",
     "TET_WEB_THREADS",
     "TET_WEB_MEMORY_MB",
     "TET_WEB_NICE",
+    "TET_WEB_OWN",
 ];
 
 /// How often the file is looked at.
@@ -107,6 +112,14 @@ impl Settings {
             .map(|nice| i32::try_from(nice).ok().filter(|nice| *nice <= 20))
             .map(|nice| nice.ok_or("TET_WEB_NICE is at most 20"))
             .transpose()?;
+        let own = text("TET_WEB_OWN")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|address| !address.is_empty())
+            .map(crate::views::pattern)
+            .collect::<Result<Vec<String>, String>>()
+            .map_err(|reason| format!("TET_WEB_OWN has {reason}; commas stand between them"))?;
         Ok(Settings {
             wait: Duration::from_secs(time("TET_WEB_WAIT", 120)?),
             timeout: Duration::from_secs(time("TET_WEB_TIMEOUT", 10_800)?),
@@ -114,15 +127,21 @@ impl Settings {
             threads: number("TET_WEB_THREADS")?.filter(|threads| *threads > 0),
             memory,
             nice,
+            own,
         })
     }
 
     /// The settings in a line, for the log.
     pub fn described(&self) -> String {
         let or = |value: Option<String>, none: &str| value.unwrap_or_else(|| none.to_string());
+        // (said only where there are some: most servers name none)
+        let own = match self.own.as_slice() {
+            [] => String::new(),
+            own => format!(", the owner's addresses: {}", own.join(" ")),
+        };
         format!(
             "a request waits {}, a calculation may take {}, {} at a time, threads of one tet: \
-             {}, its memory: {}, its niceness: {}",
+             {}, its memory: {}, its niceness: {}{own}",
             span(self.wait.as_secs()),
             span(self.timeout.as_secs()),
             self.jobs,
@@ -355,6 +374,7 @@ mod tests {
                 threads: None,
                 memory: None,
                 nice: None,
+                own: Vec::new(),
             }
         );
         // An empty value is the default too.
@@ -374,6 +394,7 @@ mod tests {
             ("TET_WEB_THREADS", "3"),
             ("TET_WEB_MEMORY_MB", "512"),
             ("TET_WEB_NICE", "10"),
+            ("TET_WEB_OWN", " 203.0.113.7, 2001:DB8:1: ,,10.0."),
         ])
         .unwrap();
         assert_eq!(
@@ -385,12 +406,14 @@ mod tests {
                 threads: Some(3),
                 memory: Some(512 << 20),
                 nice: Some(10),
+                own: vec!["203.0.113.7".into(), "2001:db8:1:".into(), "10.0.".into()],
             }
         );
         assert_eq!(
             settings.described(),
             "a request waits 1 min 30 s, a calculation may take 6 hours, 2 at a time, threads \
-             of one tet: 3, its memory: 512 MiB, its niceness: 10"
+             of one tet: 3, its memory: 512 MiB, its niceness: 10, the owner's addresses: \
+             203.0.113.7 2001:db8:1: 10.0."
         );
         for (text, expected) in [
             ("1", 1),
@@ -434,6 +457,10 @@ mod tests {
                 "TET_WEB_THREADS=\"+2\" is not a whole number",
             ),
             (&[("TET_WEB_WAIT", "0")], "TET_WEB_WAIT=\"0\" is not a time"),
+            (
+                &[("TET_WEB_OWN", "203.0.113.7, home")],
+                "TET_WEB_OWN has \"home\" is no address (203.0.113.7), no beginning of addresses",
+            ),
         ] {
             let error = from(list).unwrap_err();
             assert!(error.starts_with(reason), "{error}");
@@ -462,7 +489,53 @@ mod tests {
                 threads: Some(2),
                 memory: Some(1024 << 20),
                 nice: Some(10),
+                own: Vec::new(),
             })
+        );
+    }
+
+    #[test]
+    fn the_addresses_of_the_owner_are_whole_ones_beginnings_or_networks() {
+        let own = |text: &str| from(&[("TET_WEB_OWN", text)]).map(|settings| settings.own);
+        assert_eq!(own(""), Ok(vec![]));
+        assert_eq!(own(" , ,"), Ok(vec![]));
+        assert_eq!(
+            own("203.0.113.7,2001:DB8:1:, 10.0. ,::1,203.0.113.0/24,2001:db8:1:2::/64"),
+            Ok(vec![
+                "203.0.113.7".to_string(),
+                "2001:db8:1:".to_string(),
+                "10.0.".to_string(),
+                "::1".to_string(),
+                "203.0.113.0/24".to_string(),
+                "2001:db8:1:2::/64".to_string(),
+            ])
+        );
+        // What would name nobody, or others than were meant, is said.
+        for wrong in [
+            "home",
+            "203.0.113.7 198.51.100.1",
+            "203.0.113",
+            "2001:db8",
+            "203.0.113.0/33",
+            "example.org",
+            "*",
+        ] {
+            let error = own(wrong).unwrap_err();
+            assert!(
+                error.starts_with(&format!("TET_WEB_OWN has {wrong:?} is no address "))
+                    && error.ends_with("; commas stand between them"),
+                "{wrong}: {error}"
+            );
+        }
+        // Nobody named: the settings say nothing of it.
+        assert!(!from(&[]).unwrap().described().contains("owner"));
+        let named = from(&[("TET_WEB_OWN", "203.0.113.7,2001:db8:1:")]).unwrap();
+        assert!(
+            named
+                .described()
+                .ends_with(", the owner's addresses: 203.0.113.7 2001:db8:1:"),
+            "{}",
+            named.described()
         );
     }
 

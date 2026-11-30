@@ -22,13 +22,15 @@ web/
   freebsd/    rc.d service, settings file, Caddy configurations, install.sh
   deploy.sh   copy the tree to a FreeBSD machine, build and install there
   ctl.sh      start, stop, status, log and time limit of the installed
-              service (installed as tet-webctl)
+              service, and who asks it for what (installed as tet-webctl)
 ```
 
 The parts of this file: [Examples](#examples), [The page](#the-page),
 [The API](#the-api), [symbolic-math](#symbolic-math),
 [Calculations that take longer](#calculations-that-take-longer),
-[The cache](#the-cache), [Settings](#settings), [The log](#the-log),
+[No calculation outlives its limit](#no-calculation-outlives-its-limit),
+[The cache](#the-cache), [The counter](#the-counter), [Settings](#settings),
+[The log](#the-log), [The journal and its views](#the-journal-and-its-views),
 [Running it](#running-it), [Installing on FreeBSD](#installing-on-freebsd),
 [Administration](#administration).
 
@@ -358,8 +360,108 @@ $ curl 'http://127.0.0.1:8080/?prec=130&func=tet&base=2&height=0.75'
 
 A calculation that the time limit stopped is kept as such, so that the same
 request is answered at once instead of running for hours again; it is
-calculated again once the limit has been raised. On Linux and FreeBSD the
-calculations end with the server: stopping it ends them.
+calculated again once the limit has been raised.
+
+## No calculation outlives its limit
+
+Nothing that the server starts runs for ever, and nothing runs longer than
+`TET_WEB_TIMEOUT` by more than a moment, whatever happens to the server
+meanwhile. Four things see to that, each of them without the others:
+
+1. **The server stops a calculation at its limit.** It looks at each one
+   four times a second, and at the limit it ends the whole process group of
+   the calculation: `symbolic-math` runs `tet` for a tetration, and that
+   `tet` ends with it. The reply and the log say `no result within 6 hours,
+   the limit of this server`, and that is kept.
+2. **The kernel ends a calculation when the server ends** (Linux and
+   FreeBSD): each one asks, when it starts, for the signal that tells the
+   death of its parent.
+3. **The guard ends what is left when the server has ended.** The server
+   starts one more process, `tet-web --guard`, in a process group of its
+   own, and tells it the process group of every calculation that starts
+   and of every one that ends. The guard does nothing but read that pipe.
+   When the pipe closes, because the server was stopped, replaced by a new
+   version, ended by the system or by a fault of its own, the guard ends
+   every group that is left, takes away the directory in which the runs of
+   `symbolic-math` were writing, and ends itself. That reaches what the
+   kernel does not: a `tet` whose `symbolic-math` is gone already, and
+   every calculation on macOS. A guard that has ended is started again
+   with the next calculation.
+4. **The kernel bounds the processor time** of every calculation and of
+   everything that it starts (`RLIMIT_CPU`): twice what it can use within
+   the limit, and a minute, that is `2 × TET_WEB_TIMEOUT × threads + 60`
+   seconds. The threads are those that `tet` runs: one without
+   `TET_WEB_THREADS`, that many with it, and all processors of the machine
+   when it is 1, which is what `TET_MT=1` means to `tet`; for
+   `symbolic-math` they are the processors of the machine. This holds with
+   no other process there at all. It is twice the limit so that a limit
+   that is raised while a calculation runs lets it go on, up to twice
+   what the limit was when it started. At that time the kernel ends the
+   process and says why (the signal `SIGXCPU`): the server answers and
+   logs `no result within ...`, with the time that the calculation had,
+   and the same request is then calculated again, under the limit of now.
+   Ten seconds of processor time for each thread later the kernel would
+   end, without a word, a process that had not ended then.
+
+A calculation also has no core file, and `symbolic-math` no file of the
+system that is larger than 64 MiB.
+
+This is a server with a limit of 20 seconds (`TET_WEB_TIMEOUT=20`,
+`TET_WEB_WAIT=3`) and the real programs, in `/tmp/tw/bin`. Two calculations
+that cannot end in that time are asked for as a proxy passes them on for
+two clients: one of `tet`, and one of `symbolic-math`, which runs a `tet`
+of its own. The third column of the processes is their group:
+
+```console
+$ curl -s -H 'X-Forwarded-For: 203.0.113.5' 'http://127.0.0.1:18080/?func=ssrt&value=652&height=-0.47&format=text'
+running: the calculation is taking longer than 3 s and continues on this server: ask the same again later for the result; it may take up to 20 s
+$ curl -s -H 'X-Forwarded-For: 198.51.100.9' 'http://127.0.0.1:18080/sm?expr=ssrt(652,-0.47)&format=text'
+running: the calculation is taking longer than 3 s and continues on this server: ask the same again later for the result; it may take up to 20 s
+$ TET_WEB_LOCAL=127.0.0.1:18080 web/ctl.sh running
+2 calculations run, at most 16 at a time; each may take 20 s and is stopped then
+   running        left  client        calculation
+       6 s        13 s  203.0.113.5   f=ssrt prec=20 height=-0.47 value=652
+       3 s        16 s  198.51.100.9  f=symbolic-math expr='ssrt(652,-0.47)'
+$ ps -ax -o pid,ppid,pgid,etime,time,command | awk '$6 ~ "^/tmp/tw/bin/"'
+29523 29373 29373        04:58      0:00.04 /tmp/tw/bin/tet-web
+30002 29523 30002        04:58      0:00.00 /tmp/tw/bin/tet-web --guard
+76598 29523 76598        00:06      0:06.01 /tmp/tw/bin/tet -q --ssrt 20 652 -0.47
+78241 29523 78241        00:03      0:00.00 /tmp/tw/bin/symbolic-math
+78317 78241 78241        00:03      0:03.00 /tmp/tw/bin/tet -q --sroot 36 652 0 -0.47 0
+$ sleep 19; ps -ax -o pid,ppid,pgid,etime,time,command | awk '$6 ~ "^/tmp/tw/bin/"'
+29523 29373 29373        05:17      0:00.04 /tmp/tw/bin/tet-web
+30002 29523 30002        05:17      0:00.00 /tmp/tw/bin/tet-web --guard
+$ grep "DONE.*652" /tmp/tw/log
+2026-11-30T14:58:55Z - DONE tet --ssrt 20 652 -0.47 -> 504 20.000s: no result within 20 s, the limit of this server; tet itself has no limit: build it and run the command
+2026-11-30T14:58:58Z - DONE symbolic-math 'ssrt(652,-0.47)' -> 504 20.001s: no result within 20 s, the limit of this server; tet itself has no limit: build it and run the command
+$ ls -d /tmp/tet-web-sm-*
+ls: /tmp/tet-web-sm-*: No such file or directory
+```
+
+And the server ended at once, with no chance to end anything itself, while
+two calculations run:
+
+```console
+$ curl -s -o /dev/null -H 'X-Forwarded-For: 203.0.113.5' 'http://127.0.0.1:18080/?func=ssrt&value=653&height=-0.47' &
+$ curl -s -o /dev/null -H 'X-Forwarded-For: 198.51.100.9' 'http://127.0.0.1:18080/sm?expr=ssrt(653,-0.47)' &
+$ sleep 5; ps -ax -o pid,ppid,pgid,etime,command | awk '$5 ~ "^/tmp/tw/bin/"'
+16534 29523 16534        00:05 /tmp/tw/bin/symbolic-math
+16608 29523 16608        00:05 /tmp/tw/bin/tet -q --ssrt 20 653 -0.47
+16609 16534 16534        00:05 /tmp/tw/bin/tet -q --sroot 36 653 0 -0.47 0
+29523 29373 29373        05:33 /tmp/tw/bin/tet-web
+30002 29523 30002        05:33 /tmp/tw/bin/tet-web --guard
+$ ls -d /tmp/tet-web-sm-*/*
+/tmp/tet-web-sm-29523/run-3-291115952
+$ kill -9 29523; sleep 1; ps -ax -o pid,ppid,pgid,etime,command | awk '$5 ~ "^/tmp/tw/bin/"'
+$ ls -d /tmp/tet-web-sm-*
+ls: /tmp/tet-web-sm-*: No such file or directory
+```
+
+`web/server/tests/server.rs` has these cases as tests
+(`what_a_calculation_started_ends_with_it_at_the_time_limit`,
+`nothing_that_was_calculating_outlives_the_server`,
+`the_kernel_bounds_the_processor_time_of_a_calculation`,
+`a_calculation_that_used_up_its_processor_time_ran_into_the_limit`).
 
 ## The cache
 
@@ -401,6 +503,54 @@ kin, `Forwarded`, `Via`, `X-Real-IP`) gets the 404 of an address where
 nothing is. Caddy sets such headers on everything that it passes on; a
 proxy that does not must not pass `/cache` on.
 
+With an option the same address shows the kept entries as a table, by how
+they were used: how often each was found (`hits`), how long the program
+ran for it, the time that the hits did not take again (`saved s`: its time,
+as often as it was found), its size, when it was kept and when it was found
+last. `sort=` is `hits` (the ones found most often first), `longest` (the
+ones that took longest), `saved`, `size`, `new`, `old` or `used` (found
+last); `top=N` shows so many (50, `all` for all), `program=tet` or `sm`
+only those of one program, `min=SECONDS` only what took at least so long,
+`format=tsv` the fields between tabs. `/cache?stats=1` is the cache in
+numbers: the share of the requests for a calculation that it answered (the
+hit ratio), and what is kept, by program. Both are for the machine alone,
+like the listing; `web/ctl.sh cache` with options asks for them (here of a
+server run by hand, which [The journal and its views](#the-journal-and-its-views)
+says more about):
+
+```console
+$ TET_WEB_LOCAL=127.0.0.1:18080 web/ctl.sh cache sort=hits top=3
+# 3 of 7 kept entries, the ones found most often first; 0 calculations run now (/running)
+hits  seconds  saved s  bytes  kept                  found last            entry
+   2    0.373    0.746    302  2026-11-30T14:48:51Z  2026-11-30T14:48:55Z  f=tet prec=20 base=2 height=0.5 value=1.4587818160364217007
+   1    0.584    0.584    308  2026-11-30T14:48:51Z  2026-11-30T14:48:55Z  f=ate prec=20 base=2 height=4.0000000000000000000 value=65536
+   0   20.000    0.000    292  2026-11-30T14:49:12Z  2026-11-30T14:49:12Z  f=ssrt prec=20 height=-0.47 value=650 error='no result within 20 s, the limit of this server; tet itself has no limit: …
+$ TET_WEB_LOCAL=127.0.0.1:18080 web/ctl.sh cache sort=longest top=3
+# 3 of 7 kept entries, the ones that took longest first; 0 calculations run now (/running)
+hits  seconds  saved s  bytes  kept                  found last            entry
+   0   20.000    0.000    292  2026-11-30T14:49:12Z  2026-11-30T14:49:12Z  f=ssrt prec=20 height=-0.47 value=650 error='no result within 20 s, the limit of this server; tet itself has no limit: …
+   0    0.787    0.000    336  2026-11-30T14:48:52Z  2026-11-30T14:48:52Z  f=symbolic-math expr='2^^0.5' lines=1 files=0
+   1    0.584    0.584    308  2026-11-30T14:48:51Z  2026-11-30T14:48:55Z  f=ate prec=20 base=2 height=4.0000000000000000000 value=65536
+$ TET_WEB_LOCAL=127.0.0.1:18080 web/ctl.sh cache stats
+the cache keeps 7 results in 2312 of 1073741824 bytes; 0 calculations run now
+since the server started, of 10 requests for a calculation:
+         3  hits     30.0 %  answered from the cache
+         7  misses   70.0 %  calculated
+         0  waits     0.0 %  waited for a calculation that already ran
+0 kept results were dropped for room
+
+program  kept  bytes  hits  found again  calculated s  saved s  longest s
+tet         4   1263     3            2        20.959    1.330     20.000
+sm          3   1049     0            0         0.793    0.000      0.787
+all         7   2312     3            2        21.752    1.330     20.000
+
+hits: how often the kept results were found; found again: how many of them
+were found at all; calculated s: the time that the programs ran for what is
+kept; saved s: the time that the hits did not take again (the time of each
+result, as often as it was found). What the time limit stopped is kept too,
+with the limit as its time: it would be stopped again, after as long.
+```
+
 ## The counter
 
 The foot of the page says how many requests for a calculation were made to
@@ -431,8 +581,8 @@ counted since 2026-11-23T14:28:53Z: 15 requests to tet from 1 client, 3629 to sy
 
 ## Settings
 
-`tet-web` takes no arguments. Seven settings are environment variables, read
-when it starts:
+`tet-web` takes no arguments to serve. Eleven settings are environment
+variables, read when it starts:
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -442,9 +592,13 @@ when it starts:
 | `TET_WEB_CACHE_MB` | `1024` | the most memory for kept results, in MiB |
 | `TET_WEB_REVISION` | none | text that the page and `/stats` show as the version |
 | `TET_WEB_COUNTER` | none | the file that keeps the counts of the requests and of their clients over a restart; without it they begin at 0 |
+| `TET_WEB_JOURNAL` | none | the file that keeps the requests, with what their senders said of themselves, over a restart ([the journal](#the-journal-and-its-views)); without it they are in memory and end with the server |
+| `TET_WEB_HISTORY` | `100000` | how many requests the views have |
+| `TET_WEB_HISTORY_MB` | `128` | the most memory for them, in MiB: of requests that are long the views have fewer |
+| `TET_WEB_JOURNAL_MB` | `64` | the size in MiB at which the journal file is turned over; one older file stays |
 | `TET_WEB_CONFIG` | none | the settings file |
 
-The other six can change while the server runs. They stand in the settings
+The other seven can change while the server runs. They stand in the settings
 file, one `NAME=value` a line (a `#` begins a comment), or in the
 environment; the file is above the environment. The server reads the file
 when it starts and looks at it every two seconds: what a changed file sets
@@ -459,6 +613,7 @@ cannot be read as settings changes nothing, and the log says why.
 | `TET_WEB_THREADS` | one | threads of one `tet` (its `TET_MT`) |
 | `TET_WEB_MEMORY_MB` | unlimited | address space of one `tet` (Linux, FreeBSD) |
 | `TET_WEB_NICE` | that of the server | niceness of each `tet`, up to 20 |
+| `TET_WEB_OWN` | none | the addresses of the owner of the server, with commas between them: the views can leave the requests of these out. Each is a whole address (`203.0.113.7`), a beginning of addresses that ends with a `.` or a `:` (`203.0.113.`, `2001:db8:1:`), or a network (`2001:db8:1:2::/64`) |
 
 A time is a number of seconds, or of minutes, hours or days: `90`, `90m`,
 `3h`, `2d`. [freebsd/tet-web.conf](freebsd/tet-web.conf) is the file that a
@@ -490,11 +645,395 @@ the reason after `:`.
 2026-11-14T15:08:15Z - SETTINGS a request waits 2 minutes, a calculation may take 6 hours, 4 at a time, threads of one tet: one, its memory: 512 MiB, its niceness: 10
 ```
 
+A run of `symbolic-math` has its command, the number of lines that it
+printed and of files that it wrote, and its first line; `, with an error`
+stands after the numbers when one of its inputs ended with an error (the
+page shows such a run with the status of a page, the API with 422):
+
+```
+2026-11-30T14:48:52Z 2001:db8:1:2::10 GET /sm?format=html&expr=2%5E%5E0.5&digits=&mode=both&domain=complex -> 200 0.788s MISS 0.787s symbolic-math '2^^0.5' = 1 line(s), 0 file(s): 1.4587818160364217006839716610386
+2026-11-30T14:48:52Z 2001:db8:1:2:ffff::1 GET /sm?format=html&expr=3%5E%5E%5E2&digits=&mode=both&domain=complex -> 200 0.004s MISS 0.003s symbolic-math '3^^^2' = 1 line(s), 0 file(s), with an error: error: expected a number, a name or `(`, found `^` at position 4
+```
+
 A number of more than 100 characters is cut to its beginning and its
 length. `DONE` is the end of a calculation that no request waited for.
 `SETTINGS` is a change of the settings file. A request that only finds a
 calculation still running, without having waited for it, has no line: a
 page asks like that every five seconds.
+
+## The journal and its views
+
+The log says who asked for what. It does not say what asked: a person at a
+browser, a script, a crawler, an assistant of a language model; nor where
+the reader came from. The server keeps that in its journal: every request
+that has a line in the log is an entry there, with what the request says
+about its sender.
+
+| Kept | From |
+|---|---|
+| the time, the client, the method, the path and query, the status, the seconds the reply took, the length of the reply | the request and its reply |
+| the program, the command, how the request came to its calculation (`HIT`, `MISS`, `WAIT`), how that ended, the seconds the program ran, the result or the reason | what the log says of the calculation |
+| the agent | `User-Agent` |
+| the page that the request came from; of a page of the site itself only the path | `Referer` |
+| the origin | `Origin` |
+| the languages of the reader | `Accept-Language` |
+| how a browser made the request (`same-origin/navigate/document`) | `Sec-Fetch-Site`, `Sec-Fetch-Mode`, `Sec-Fetch-Dest` |
+| the protocol and the encryption (`HTTP/2.0 tls1.3`) | `X-Request-Proto` and `X-Request-Tls`, which the proxy sets ([freebsd/Caddyfile.domain](freebsd/Caddyfile.domain)) |
+
+The end of a calculation that no request waited for any more (`DONE` in the
+log) is an entry as well. It is no request: it has the client of the
+request that had started the calculation, and what that one said of itself,
+and the time that the program ran.
+
+The last `TET_WEB_HISTORY` entries (100000) are in memory, in at most
+`TET_WEB_HISTORY_MB` MiB (128). Every text of an entry has a longest
+length, 2048 characters for the path and query and 512 for each of the
+others: a client decides how long what it sends is, and the memory of the
+server does not depend on that. With
+`TET_WEB_JOURNAL=file` each entry is also a line of that file, its fields
+between tabs, and the server reads the file when it starts: the views do
+not begin anew with a restart. The file is for its owner alone (mode
+0600), since it has the addresses of the clients. When it has grown to
+`TET_WEB_JOURNAL_MB` (64 MiB) it becomes `file.1`, in the place of the one
+before, and a new one begins; both are read at the start. The service of
+FreeBSD keeps it in `/var/db/tet-web/journal`.
+
+**What sent a request** is told from its agent and from the `Sec-Fetch`
+headers, which browsers send and other programs do not:
+
+| Kind | What it is |
+|---|---|
+| `browser` | the agent of a browser with `Sec-Fetch` headers; or a browser for texts (Lynx, Links, w3m), which sends none |
+| `maybe` | the agent of a browser without those headers: a program that says it is a browser, as most crawlers do, or an old browser; and every browser on a site without HTTPS, where browsers do not send them |
+| `bot` | a crawler, a monitor, a scanner, a fetcher of previews that says what it is |
+| `ai` | a crawler or an assistant of a language model (GPTBot, ChatGPT-User, ClaudeBot, PerplexityBot, Bytespider ...) |
+| `tool` | a program that speaks HTTP: curl, a library, a script |
+| `none` | no `User-Agent` at all |
+| `old` | an entry from a log of before the journal: not known |
+
+**The views** are texts at addresses of the server, for the machine of the
+server alone, like `/cache`: what everybody asked for, and from where, is
+not served through the proxy. On the machine they are `tet-webctl summary`,
+`requests`, `users`, `who`, `running` and `cache`
+([Who asks, and for what](#who-asks-and-for-what)); `GET /views`, or
+`tet-webctl views`, lists them all, with every option:
+
+```
+The views of tet-web. They are shown to this machine alone, never through
+the proxy: they say what everybody asked for, and from where.
+
+  /summary      the overview: the last hour, day, week, month; by day; what
+                sent the requests, with which programs and systems; the
+                clients, the calculations and the other sites that lead
+                here, each with its first lines
+  /log          the requests, one a line: the last 50
+  /log?by=F     the requests in groups with their counts. F is one of
+                client, net (an IPv6 address by its first 64 bits), day,
+                hour (of the day, UTC), program, func (tet, ate, ssrt),
+                command, agent (the User-Agent), kind, browser (the
+                program that the agent names, without its version), os
+                (the system that it names), referer, origin, language,
+                status, path, outcome, via, proto
+  /users        the same as /log?by=net: the clients with the most
+                calculations first, with what each of them is; sort= is
+                an order of groups here (sort=ran, sort=requests ...)
+  /cache        the kept results, one a line; with an option, a table
+                with the uses of each entry: sort=hits (found most often),
+                longest (took longest to calculate), saved (time times
+                hits), size, new, old, used (found last); top=N (50);
+                program=tet|sm; min=SECONDS; format=tsv; width=N
+  /cache?stats=1  the cache in numbers: what share of the requests it
+                answered, what it saved, by program
+  /running      the calculations that run now, their age and what is left
+                of their time limit
+  /views        this text
+
+Which entries (every view of the journal):
+  since=T until=T   a date or a time in UTC (2026-11-29, 2026-11-29T14:00),
+                    or how long ago (45s, 90m, 24h, 7d)
+  program=P         tet, sm or none (pages, files, what was turned away)
+  calcs=1           only what has to do with a calculation
+  client=A,B        only these clients: whole addresses (203.0.113.7),
+                    beginnings of addresses, which end with a . or a :
+                    (203.0.113. 2001:db8:1:), networks as the views show
+                    them (2001:db8:1:2::/64), or - (nobody's: an end of a
+                    calculation whose request is not known)
+  not=A,B           not these clients
+  own=0             without this machine and the owner's addresses (the
+                    setting TET_WEB_OWN); own=only: only those; own=1: all
+                    (the overview leaves them out unless it is told own=1;
+                    it takes these options and none of the ones below)
+  kind=K            browser, maybe (says it is a browser, sends none of
+                    the Sec-Fetch headers of one), bot, ai, tool, none (no
+                    User-Agent), old (from the log: not known)
+  status=S          200, 404, or a class: 4xx, 5xx
+  via=V             hit (from the cache), miss (calculated for this
+                    request), wait (calculated for an earlier one), done
+                    (no request: the end of a calculation), none
+  outcome=O         ok, refused, timeout, busy, failed, running, rejected
+  min=SECONDS       only the calculations that ran at least so long
+  text=WORDS        only entries that have the text: in the address, the
+                    request, the command, the result, the agent, the referer
+
+How they are shown:
+  last=N | top=N    how many rows or groups (rows 50, groups 30, days and
+                    hours all); all for all of them
+  sort=             rows: time (the last ones), longest (the time of the
+                    calculation), slowest (the time of the reply), size.
+                    Groups: requests, calcs, tet, sm, errors, ran (the
+                    seconds that programs ran), longest, clients, browsers,
+                    days, first, last, name
+  wide=1            rows with the protocol, the Sec-Fetch headers, the
+                    language, the referer, the origin and the agent
+  brief=1           groups in fewer columns, as the overview has them:
+                    without the first entry, and a client without the
+                    whole of its agent
+  width=N           the most characters of a long column (120; 0: all)
+  format=tsv        the fields between tabs, none of them cut, for programs
+
+The columns of a row: the time (UTC); the client; its kind, with a * for
+the owner's own; the status; the seconds the reply took; how the request
+came to its calculation (via); the seconds the program ran; the program;
+and the command with its result, or the request. A row whose via is DONE
+is no request: a calculation ended that nobody waited for any more; it has
+the client of the request that had started it, and the time that it ran.
+
+The columns of a group: requests; calcs (requests for calculations); tet
+and sm of them; hit, the share of them that the cache answered; errors
+(what was asked and gave no result: turned away, refused, failed, stopped
+at the time limit); ran s, the seconds that programs ran for what the
+group started; longest s; clients (different ones, an IPv6 address by its
+first 64 bits) and the browsers among them; the days with a request; the
+first and the last entry. A client has, in the place of the clients: its
+kind, the program and the system that its agent names, its language, the
+first other site that it came from, and its agent.
+
+A referer of this site is its path (/?func=tet...), and (this site) where
+sites are named: the others are the sites that lead here.
+
+Examples:
+  /log?last=100&own=0
+  /log?program=sm&calcs=1&last=20&wide=1
+  /log?sort=longest&top=20
+  /log?by=day&own=0
+  /log?by=command&program=tet&since=7d&top=20
+  /log?by=referer&own=0
+  /users?own=0&top=20&since=24h
+  /users?sort=ran
+  /cache?sort=hits&top=20
+  /cache?sort=longest&program=tet
+  /cache?stats=1
+```
+
+The examples below are those of a server run by hand, with a limit of 20
+seconds, that a few made-up clients asked: a reader of a forum with
+Firefox, somebody with two addresses of one IPv6 network who came from a
+search, a telephone, a script, an assistant, two crawlers, and the owner
+(`TET_WEB_OWN=192.0.2.200`). `web/ctl.sh` asks the server of the address
+that `TET_WEB_LOCAL` names; the first command is the overview:
+
+```console
+$ TET_WEB_LOCAL=127.0.0.1:18080 web/ctl.sh summary
+tet-web 8de7219+ at 2026-11-30T14:49:17Z, up 43 s
+the journal has 19 entries, from 2026-11-30T14:48:50Z to 2026-11-30T14:49:12Z
+2 of the entries are of this machine and of the owner's addresses (TET_WEB_OWN): left out, own=1 counts them
+
+                   requests  clients  browsers  calcs  tet  sm  hit  errors   ran s
+the last hour            16        7         3     10    7   3  30%       4  21.753
+today (UTC)              16        7         3     10    7   3  30%       4  21.753
+the last 24 hours        16        7         3     10    7   3  30%       4  21.753
+the last 7 days          16        7         3     10    7   3  30%       4  21.753
+the last 30 days         16        7         3     10    7   3  30%       4  21.753
+all                      16        7         3     10    7   3  30%       4  21.753
+
+== by day, the last 14 (by=day)
+day         requests  calcs  tet  sm  hit  errors   ran s  longest s  clients  browsers
+2026-11-30        16     10    7   3  30%       4  21.753     20.000        7         3
+
+== what sent the requests (by=kind)
+kind     requests  calcs  tet  sm   hit  errors   ran s  longest s  clients  browsers  days
+browser        10      7    5   2   14%       3  21.749     20.000        3         3     1
+maybe           2      1    0   1    0%       0   0.004      0.004        1         0     1
+tool            2      1    1   0  100%       1   0.000      0.000        1         0     1
+ai              1      1    1   0  100%       0   0.000      0.000        1         0     1
+bot             1      0    0   0     -       0   0.000      0.000        1         0     1
+
+== the browsers and the other programs (by=browser)
+browser       requests  calcs  tet  sm   hit  errors   ran s  longest s  clients  browsers  days
+Chrome               8      5    2   3   20%       2  20.794     20.000        3         2     1
+Firefox              4      3    3   0    0%       1   0.959      0.584        1         1     1
+curl                 2      1    1   0  100%       1   0.000      0.000        1         0     1
+ChatGPT-User         1      1    1   0  100%       0   0.000      0.000        1         0     1
+Googlebot            1      0    0   0     -       0   0.000      0.000        1         0     1
+
+== the systems that they say they run on (by=os)
+os       requests  calcs  tet  sm   hit  errors   ran s  longest s  clients  browsers  days
+Windows         6      4    1   3    0%       2  20.794     20.000        2         1     1
+-               4      2    2   0  100%       1   0.000      0.000        3         0     1
+FreeBSD         4      3    3   0    0%       1   0.959      0.584        1         1     1
+Android         2      1    1   0  100%       0   0.000      0.000        1         1     1
+
+== the 10 clients with the most calculations (/users)
+client             requests  calcs  tet  sm   hit  errors   ran s  days  last                  kind     browser       os       lang   from
+2001:db8:1:2::/64         4      3    1   2    0%       2  20.790     1  2026-11-30T14:49:12Z  browser  Chrome        Windows  en-us  https://www.google.com
+203.0.113.5               4      3    3   0    0%       1   0.959     1  2026-11-30T14:48:51Z  browser  Firefox       FreeBSD  pl     https://tetrationforum.org
+198.51.100.77             2      1    0   1    0%       0   0.004     1  2026-11-30T14:48:55Z  maybe    Chrome        Windows  -      -
+198.51.100.9              2      1    1   0  100%       1   0.000     1  2026-11-30T14:48:55Z  tool     curl          -        -      -
+203.0.113.80              2      1    1   0  100%       0   0.000     1  2026-11-30T14:48:55Z  browser  Chrome        Android  de-de  -
+192.0.2.44                1      1    1   0  100%       0   0.000     1  2026-11-30T14:48:55Z  ai       ChatGPT-User  -        -      -
+198.51.100.120            1      0    0   0     -       0   0.000     1  2026-11-30T14:48:55Z  bot      Googlebot     -        -      -
+
+== the 10 calculations asked for most often (by=command&calcs=1)
+requests  calcs  tet  sm  hit  errors   ran s  longest s  clients  browsers  days  command
+       3      3    3   0  67%       0   0.373      0.373        3         2     1  tet 20 2 0.5
+       2      2    2   0  50%       0   0.584      0.584        2         1     1  tet --ate 20 2 65536
+       1      1    0   1   0%       0   0.787      0.787        1         1     1  symbolic-math '2^^0.5'
+       1      1    0   1   0%       1   0.003      0.003        1         1     1  symbolic-math '3^^^2'
+       1      1    0   1   0%       0   0.004      0.004        1         0     1  symbolic-math 'N(pi,40)'
+       1      1    1   0   0%       1  20.000     20.000        1         1     1  tet --ssrt 20 650 -0.47
+       1      1    1   0   0%       1   0.002      0.002        1         1     1  tet 20 2 6
+
+== the 10 calculations that ran longest (sort=longest)
+time                  client                kind      st    took  via      ran  prog  what
+2026-11-30T14:49:12Z  2001:db8:1:2:ffff::1  browser  504  20.000  DONE  20.000  tet   tet --ssrt 20 650 -0.47: no result within 20 s, the limit of this ser…
+2026-11-30T14:48:52Z  2001:db8:1:2::10      browser  200   0.788  MISS   0.787  sm    symbolic-math '2^^0.5' = 1 line(s), 0 file(s): 1.45878181603642170068…
+2026-11-30T14:48:51Z  203.0.113.5           browser  200   0.586  MISS   0.584  tet   tet --ate 20 2 65536 = 4.0000000000000000000 0
+2026-11-30T14:48:51Z  203.0.113.5           browser  200   0.374  MISS   0.373  tet   tet 20 2 0.5 = 1.4587818160364217007 0
+2026-11-30T14:48:55Z  198.51.100.77         maybe    200   0.005  MISS   0.004  sm    symbolic-math 'N(pi,40)' = 1 line(s), 0 file(s): 3.141592653589793238…
+2026-11-30T14:48:52Z  2001:db8:1:2:ffff::1  browser  200   0.004  MISS   0.003  sm    symbolic-math '3^^^2' = 1 line(s), 0 file(s), with an error: error: e…
+2026-11-30T14:48:51Z  203.0.113.5           browser  200   0.002  MISS   0.002  tet   tet 20 2 6: integer tower at height 6: exponential overflow: result e…
+
+== the other sites that requests came from (by=referer)
+requests  calcs  tet  sm  hit  errors  ran s  longest s  clients  browsers  days  referer
+       1      0    0   0    -       0  0.000      0.000        1         1     1  https://tetrationforum.org
+       1      0    0   0    -       0  0.000      0.000        1         1     1  https://www.google.com
+```
+
+The requests, the last ones; the last line is the end of a calculation
+that ran into the limit after its request had stopped waiting:
+
+```console
+$ TET_WEB_LOCAL=127.0.0.1:18080 web/ctl.sh requests last=6 own=0
+# 6 of 17 entries, the last by time, from 2026-11-30T14:48:50Z to 2026-11-30T14:49:12Z
+time                  client                kind      st    took  via      ran  prog  what
+2026-11-30T14:48:55Z  198.51.100.9          tool     400   0.000  -          -  -     GET /?func=exp rejected: func is tet, ate, slog, sroot or ssrt, not "exp"
+2026-11-30T14:48:55Z  192.0.2.44            ai       200   0.000  HIT    0.584  tet   tet --ate 20 2 65536 = 4.0000000000000000000 0
+2026-11-30T14:48:55Z  198.51.100.77         maybe    200   0.000  -          -  -     GET /sm/examples
+2026-11-30T14:48:55Z  198.51.100.77         maybe    200   0.005  MISS   0.004  sm    symbolic-math 'N(pi,40)' = 1 line(s), 0 file(s): 3.141592653589793238462643383279502884197
+2026-11-30T14:48:55Z  198.51.100.120        bot      200   0.000  -          -  -     GET /robots.txt
+2026-11-30T14:49:12Z  2001:db8:1:2:ffff::1  browser  504  20.000  DONE  20.000  tet   tet --ssrt 20 650 -0.47: no result within 20 s, the limit of this server; tet itself has no limit: build it and run the…
+```
+
+The longest calculations, what is asked for most often, and the runs of
+`symbolic-math` with everything that their senders said:
+
+```console
+$ TET_WEB_LOCAL=127.0.0.1:18080 web/ctl.sh requests sort=longest top=3
+# 3 of 22 entries, the calculations that ran longest, from 2026-11-30T14:48:50Z to 2026-11-30T14:49:17Z
+time                  client                kind      st    took  via      ran  prog  what
+2026-11-30T14:49:12Z  2001:db8:1:2:ffff::1  browser  504  20.000  DONE  20.000  tet   tet --ssrt 20 650 -0.47: no result within 20 s, the limit of this server; tet itself has no limit: build it and run the…
+2026-11-30T14:48:52Z  2001:db8:1:2::10      browser  200   0.788  MISS   0.787  sm    symbolic-math '2^^0.5' = 1 line(s), 0 file(s): 1.4587818160364217006839716610386
+2026-11-30T14:48:51Z  203.0.113.5           browser  200   0.586  MISS   0.584  tet   tet --ate 20 2 65536 = 4.0000000000000000000 0
+$ TET_WEB_LOCAL=127.0.0.1:18080 web/ctl.sh requests by=command calcs=1 top=4
+# 4 of 7 groups by command of 11 entries, from 2026-11-30T14:48:51Z to 2026-11-30T14:49:12Z
+requests  calcs  tet  sm  hit  errors  ran s  longest s  clients  browsers  days  first                 last                  command
+       3      3    3   0  67%       0  0.373      0.373        3         2     1  2026-11-30T14:48:51Z  2026-11-30T14:48:55Z  tet 20 2 0.5
+       2      2    2   0  50%       0  0.584      0.584        2         1     1  2026-11-30T14:48:51Z  2026-11-30T14:48:55Z  tet --ate 20 2 65536
+       1      1    0   1   0%       0  0.787      0.787        1         1     1  2026-11-30T14:48:52Z  2026-11-30T14:48:52Z  symbolic-math '2^^0.5'
+       1      1    0   1   0%       1  0.003      0.003        1         1     1  2026-11-30T14:48:52Z  2026-11-30T14:48:52Z  symbolic-math '3^^^2'
+$ TET_WEB_LOCAL=127.0.0.1:18080 web/ctl.sh requests program=sm calcs=1 wide=1 width=40
+# 3 entries, the last by time, from 2026-11-30T14:48:52Z to 2026-11-30T14:48:55Z
+time                  client                kind      st   took  via     ran  prog  bytes  proto            fetch                          language        referer  origin  agent                                                                                                            what
+2026-11-30T14:48:52Z  2001:db8:1:2::10      browser  200  0.788  MISS  0.787  sm    21131  HTTP/2.0 tls1.3  same-origin/navigate/document  en-US,en;q=0.9  /sm      -       Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36  symbolic-math '2^^0.5' = 1 line(s), 0 f…
+2026-11-30T14:48:52Z  2001:db8:1:2:ffff::1  browser  200  0.004  MISS  0.003  sm    21184  HTTP/2.0 tls1.3  same-origin/navigate/document  en-US,en;q=0.9  /sm      -       Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36  symbolic-math '3^^^2' = 1 line(s), 0 fi…
+2026-11-30T14:48:55Z  198.51.100.77         maybe    200  0.005  MISS  0.004  sm    21156  HTTP/2.0 tls1.3  -                              -               -        -       Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36  symbolic-math 'N(pi,40)' = 1 line(s), 0…
+```
+
+The clients, and where the requests came from (`(this site)` are the forms
+of the page itself):
+
+```console
+$ TET_WEB_LOCAL=127.0.0.1:18080 web/ctl.sh users
+# 9 groups by net of 21 entries, from 2026-11-30T14:48:50Z to 2026-11-30T14:49:17Z
+client             requests  calcs  tet  sm   hit  errors   ran s  longest s  days  first                 last                  kind     browser       os       lang   from                        agent
+2001:db8:1:2::/64         4      3    1   2    0%       2  20.790     20.000     1  2026-11-30T14:48:51Z  2026-11-30T14:49:12Z  browser  Chrome        Windows  en-us  https://www.google.com      Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36
+203.0.113.5               4      3    3   0    0%       1   0.959      0.584     1  2026-11-30T14:48:50Z  2026-11-30T14:48:51Z  browser  Firefox       FreeBSD  pl     https://tetrationforum.org  Mozilla/5.0 (X11; FreeBSD amd64; rv:140.0) Gecko/20100101 Firefox/140.0
+198.51.100.77             2      1    0   1    0%       0   0.004      0.004     1  2026-11-30T14:48:55Z  2026-11-30T14:48:55Z  maybe    Chrome        Windows  -      -                           Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36
+198.51.100.9              2      1    1   0  100%       1   0.000      0.000     1  2026-11-30T14:48:55Z  2026-11-30T14:48:55Z  tool     curl          -        -      -                           curl/8.11.0
+203.0.113.80              2      1    1   0  100%       0   0.000      0.000     1  2026-11-30T14:48:55Z  2026-11-30T14:48:55Z  browser  Chrome        Android  de-de  -                           Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36
+192.0.2.44                1      1    1   0  100%       0   0.000      0.000     1  2026-11-30T14:48:55Z  2026-11-30T14:48:55Z  ai       ChatGPT-User  -        -      -                           Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot
+127.0.0.1                 3      0    0   0     -       0   0.000      0.000     1  2026-11-30T14:48:57Z  2026-11-30T14:49:17Z  none     -             -        -      -                           -
+192.0.2.200               1      0    0   0     -       0   0.000      0.000     1  2026-11-30T14:48:55Z  2026-11-30T14:48:55Z  browser  Firefox       FreeBSD  pl     -                           Mozilla/5.0 (X11; FreeBSD amd64; rv:140.0) Gecko/20100101 Firefox/140.0
+198.51.100.120            1      0    0   0     -       0   0.000      0.000     1  2026-11-30T14:48:55Z  2026-11-30T14:48:55Z  bot      Googlebot     -        -      -                           Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)
+$ TET_WEB_LOCAL=127.0.0.1:18080 web/ctl.sh requests by=referer own=0 brief=1
+# 4 groups by referer of 17 entries, from 2026-11-30T14:48:50Z to 2026-11-30T14:49:12Z
+requests  calcs  tet  sm  hit  errors   ran s  longest s  clients  browsers  days  referer
+       7      7    5   2  14%       3  21.749     20.000        3         3     1  (this site)
+       7      3    2   1  67%       1   0.004      0.004        5         1     1  -
+       1      0    0   0    -       0   0.000      0.000        1         1     1  https://tetrationforum.org
+       1      0    0   0    -       0   0.000      0.000        1         1     1  https://www.google.com
+```
+
+A client is a network: an address, or the first 64 bits of an IPv6 address,
+as the counter of the page has it, so that the addresses that one machine
+gives itself, a new one every day, are one client; `by=client` has each
+address by itself. `format=tsv` gives every field of the entries between
+tabs, none of them cut, for another program:
+
+```console
+$ TET_WEB_LOCAL=127.0.0.1:18080 web/ctl.sh requests format=tsv last=1 own=0 | tr '\t' '|'
+time|client|kind|own|method|status|took|bytes|via|program|outcome|ran|target|command|result|agent|referer|origin|language|fetch|proto|net
+2026-11-30T14:49:12Z|2001:db8:1:2:ffff::1|browser|0|DONE|504|20.000|0|DONE|tet|timeout|20.000||tet --ssrt 20 650 -0.47|no result within 20 s, the limit of this server; tet itself has no limit: build it and run the command|Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36|/||en-US,en;q=0.9|same-origin/navigate/document|HTTP/2.0 tls1.3|2001:db8:1:2::/64
+```
+
+An option that is none is said, and the status of the reply is 400:
+
+```console
+$ TET_WEB_LOCAL=127.0.0.1:18080 web/ctl.sh requests first=3
+error: first is no option of a view: /views lists them
+```
+
+**From another machine** the views are read over ssh (`web/ctl.sh summary`
+runs `tet-webctl summary` on the machine of the server), or in a browser
+through a tunnel of ssh: a request that comes through the tunnel comes
+from the machine itself. (So whoever may log in on the machine may read
+the views: they are no more secret there than the log is to root.)
+
+```console
+$ ssh -N -L 8081:127.0.0.1:8080 lgryglicki@ovh &
+$ curl -s 'http://127.0.0.1:8081/summary'              # or the same address in a browser
+$ curl -s 'http://127.0.0.1:8081/log?by=day&own=0'
+```
+
+**The owner's own requests.** `TET_WEB_OWN` in the settings file names the
+addresses of the owner; the machine of the server is always one of them.
+The overview leaves their requests out, unless it is told `own=1`; the
+other views show them, marked with a `*`, unless they are told `own=0`.
+`tet-webctl own` shows and sets the setting.
+
+**Naming clients.** `TET_WEB_OWN`, `client=` and `not=` take the same
+names, with commas between them. An address is that address alone:
+`203.0.113.7` does not name `203.0.113.70`, and it is the same however it
+is written. The beginning of addresses ends with a `.` or a `:`:
+`203.0.113.` and `2001:db8:1:` name every address that begins so. A
+network says its bits: `203.0.113.0/24`, or `2001:db8:1:2::/64`, which is
+how the views show the clients of IPv6, so that a client of a table can be
+copied into `client=`.
+
+**What was asked before there was a journal.** `tet-web --import-log` reads
+the lines of a log of the server on its standard input and writes them as
+the lines of a journal: the requests and the ends of calculations, with
+their clients, and with the kind `old`, since no log says what sent them.
+`web/freebsd/install.sh` does that once, when it finds no journal: the
+views of a server that is updated begin with what its log has.
+
+```console
+# { bzcat /var/log/tet-web.log.0.bz2; cat /var/log/tet-web.log; } | tet-web --import-log > journal
+tet-web: 24847 requests and 15 ends of calculations are now lines of a journal; 50 other lines of the log are none
+```
+
+That is the log of hyp4.duckdns.org from 14 to 30 November 2026, as its
+update of that day read it: the older part first, then the log itself.
 
 ## Running it
 
@@ -505,7 +1044,9 @@ $ TET_WEB_TET=../../target/release/tet cargo run --release
 2026-11-14T15:11:23Z tet-web listening on 127.0.0.1:8080: tet=../../target/release/tet revision=""; a request waits 2 minutes, a calculation may take 3 hours, 16 at a time, threads of one tet: one, its memory: unlimited, its niceness: that of the server
 ```
 
-`http://127.0.0.1:8080/` is the page. The tests:
+`http://127.0.0.1:8080/` is the page, and `http://127.0.0.1:8080/summary`
+says who asked it for what
+(`TET_WEB_LOCAL=127.0.0.1:8080 web/ctl.sh summary`). The tests:
 
 ```console
 $ cd web/server
@@ -525,7 +1066,7 @@ site from outside; with `BUILD=there` it copies the working tree instead and
 builds on that machine. Both can be repeated:
 a later run installs the new binaries, restarts the server (its cache
 starts empty, and the calculations that run are ended) and leaves what is
-already in place as it is.
+already in place as it is: the settings, the counter and the journal.
 
 ```console
 $ SITE=hyp4.duckdns.org web/deploy.sh    # https://hyp4.duckdns.org only; the name points to the machine
@@ -544,6 +1085,10 @@ What is installed:
   `/var/log/tet-web.log` (rotated by newsyslog: ten files of 5 MB);
 * `/usr/local/etc/tet-web.conf`, the settings file, only when there is
   none: what was set there stays;
+* `/var/db/tet-web/journal`, the journal of the server
+  ([The journal and its views](#the-journal-and-its-views)), only when
+  there is none: it is made of the log up to then, so that the views have
+  what was asked before the server kept a journal;
 * the packages `caddy` and `portacl-rc`: Caddy faces the network as the user
   `www` and passes the requests on;
 * marked rules in `/etc/pf.conf` when pf is enabled: TCP port 80, and for a
@@ -562,7 +1107,10 @@ address for the certificate authority is `ACME_EMAIL`, or the first line of
 `web/acme-email.secret` (a file that is not in the repository); it is
 optional, and without it the address that is installed stays.
 With `SITE=ip` Caddy serves plain HTTP on every address
-(`freebsd/Caddyfile.ip`).
+(`freebsd/Caddyfile.ip`). In both configurations Caddy tells the server,
+in two headers of its own, the protocol and the encryption of each request
+(`X-Request-Proto`, `X-Request-Tls`), for the journal. A new configuration
+replaces the installed one only when Caddy takes it (`caddy adapt`).
 
 ## Administration
 
@@ -579,7 +1127,10 @@ runs the same over ssh (on `lgryglicki@ovh`, the machine of
 | what runs, counters, limits, certificate | `tet-webctl status` |
 | the longest time of a calculation | `tet-webctl timeout` shows it, `tet-webctl timeout 6h` sets it |
 | what was asked for and what was returned | `tet-webctl log`, `tet-webctl log 200`, `tet-webctl log -f` |
-| what the cache holds | `tet-webctl cache` |
+| what the cache holds, how its entries are used, its hit ratio | `tet-webctl cache`, `tet-webctl cache sort=hits`, `tet-webctl cache stats` |
+| who asks, for what, how often, from where | `tet-webctl summary`, `requests`, `users`, `who` |
+| what runs now, and whose it is | `tet-webctl running` |
+| the addresses of the owner, which the views can leave out | `tet-webctl own` shows them, `tet-webctl own 203.0.113.7,2001:db8:1:` sets them |
 | install a new version | `web/deploy.sh` in the checkout |
 
 ### Start, stop, restart, status
@@ -639,6 +1190,32 @@ The processes are the server and one `tet` for each calculation that runs,
 with its time so far. One calculation can be ended alone with `kill` and
 its PID; its request is told that `tet` was stopped, and nothing is kept.
 
+Since the server keeps a journal and has a guard, the status has a line
+and a process more: where the journal is and how large, and the guard
+(`tet-web --guard`), which ends the calculations that are left when the
+server is gone ([No calculation outlives its
+limit](#no-calculation-outlives-its-limit)). A run of `symbolic-math` is a
+process like a `tet`. This is hyp4.duckdns.org a moment after its update of
+30 November 2026, with nothing to calculate:
+
+```console
+$ web/ctl.sh status
+tet_web is running as pid 30894.
+caddy is running as pid 96217.
+https://hyp4.duckdns.org/ answers
+certificate of hyp4.duckdns.org: valid until Feb 12 14:23:42 2027 GMT; the proxy renews it by itself
+tet-web 8de7219+: up 44 s, requests 31
+counted since 2026-11-23T16:26:17Z: 567 requests to tet from 23 clients, 349 to symbolic-math from 192, 210 clients in all
+calculations: 0 running, at most 4 at a time
+cache: kept 11 (9020 bytes), hits 1, misses 11, waits 0, dropped 0
+limits: a request waits 5 minutes, a calculation may take 6 hours
+journal: /var/db/tet-web/journal, 6702 kB (tet-webctl summary)
+processes of tetweb:
+  PID NI ELAPSED    TIME   RSS COMMAND
+30896  0   00:45 0:00.31 24540 /usr/local/bin/tet-web
+30904  0   00:45 0:00.00  3424 /usr/local/bin/tet-web --guard
+```
+
 The services alone, without `tet-webctl`:
 
 ```console
@@ -658,7 +1235,11 @@ timeout` shows it; with a time it sets it: a number of seconds, or of
 minutes, hours or days (`90m`, `6h`, `2d`). Nothing is restarted and nothing
 is lost: the server takes the new limit within a few seconds, also for the
 calculations that run. Raise it to let one finish; lower it, and the ones
-that are beyond it stop.
+that are beyond it stop. A calculation that runs can be given up to twice
+the limit that it started with, which is the processor time that the
+kernel allows it ([No calculation outlives its
+limit](#no-calculation-outlives-its-limit)); with a limit beyond that, ask
+for it again when it has ended: it then starts with the new one.
 
 ```console
 $ web/ctl.sh timeout
@@ -719,6 +1300,20 @@ restart empties it, and nothing else does. It may grow to 1024 MiB
 (`tet_web_cache_mb` in `/etc/rc.conf`, read when the server starts);
 `tet-webctl status` has its size in the line `cache: kept ...`.
 
+How the entries are used, and what the cache is good for:
+
+```console
+# tet-webctl cache stats                    # the hit ratio, what is kept and what it saved, by program
+# tet-webctl cache sort=hits top=20         # the 20 entries that were found most often
+# tet-webctl cache sort=longest             # the ones that took longest to calculate
+# tet-webctl cache sort=saved               # the ones that saved most time: their time, as often as they were found
+# tet-webctl cache sort=size program=sm     # the largest runs of symbolic-math (pictures)
+# tet-webctl cache sort=used top=10         # the ones that were found last; sort=new, sort=old: by when they were kept
+# tet-webctl cache min=60 sort=hits         # only what took a minute or more
+```
+
+[The cache](#the-cache) has what these print.
+
 ### The log
 
 ```console
@@ -748,6 +1343,78 @@ client or one status is a `grep` away:
 
 The log of the proxy, with what it does about the certificate, is
 `/var/log/caddy/caddy.log`.
+
+### Who asks, and for what
+
+The server keeps every request with what its sender said of itself
+([The journal and its views](#the-journal-and-its-views)) and shows it to
+its own machine: these commands run there, or over ssh from a checkout
+(`web/ctl.sh summary`). Their options are words `name=value`;
+`tet-webctl views` lists them all.
+
+```console
+# tet-webctl summary                        # the overview: the last hour, day, week, month; by day; what sent
+                                            # the requests, with which programs and systems; the clients; the
+                                            # calculations; the other sites that lead here
+# tet-webctl summary since=7d               # the same of the last week; own=1 with the owner's own requests
+# tet-webctl requests                       # the last 50 requests, one a line
+# tet-webctl requests last=200 own=0        # the last 200 of the others; last=all for all
+# tet-webctl requests program=sm calcs=1    # what was asked of symbolic-math; program=tet: of tet
+# tet-webctl requests sort=longest top=20   # the 20 calculations that ran longest
+# tet-webctl requests sort=slowest          # the replies that took longest; sort=size: the largest
+# tet-webctl requests client=203.0.113.7    # one client; client=203.0.113. or client=2001:db8:1:2::/64: a network
+# tet-webctl requests text=zeta wide=1      # what has a text in it, with the agent, the referer, the language
+# tet-webctl requests kind=browser since=24h   # the people of the last day
+# tet-webctl requests status=5xx            # what ended with 500, 503 or 504; outcome=timeout: at the limit
+# tet-webctl requests by=day                # in groups with their counts: day by day
+# tet-webctl requests by=hour since=7d      # by the hour of the day (UTC)
+# tet-webctl requests by=program            # tet and symbolic-math apart
+# tet-webctl requests by=command top=20     # what is asked for most often; by=func: tet, ate, ssrt
+# tet-webctl requests by=kind               # browsers, crawlers, assistants, scripts
+# tet-webctl requests by=browser            # Firefox, Chrome, curl, Googlebot ...; by=os: Windows, Android ...
+# tet-webctl requests by=referer own=0      # the other sites that lead here; by=language: the readers' languages
+# tet-webctl requests by=status             # by the status of the reply; by=path: by the page or file
+# tet-webctl users                          # the clients, the ones with the most calculations first
+# tet-webctl users sort=ran since=24h       # who made the programs run most in the last day
+# tet-webctl users sort=requests top=all    # all of them, by their requests; sort=last: who came last
+# tet-webctl who 20                         # the 20 clients with the most calculations, with the name of each
+                                            # address and the network and the country that it is registered to
+# tet-webctl running                        # what runs now, for how long, whose it is, and what is left of its time
+# tet-webctl requests format=tsv last=all > requests.tsv    # everything, for another program
+```
+
+`who` asks the name service and the registries of addresses (`host`,
+`whois`) about each client, which takes a moment for each. These are three
+well-known addresses in the place of clients:
+
+```console
+$ TET_WEB_LOCAL=127.0.0.1:18080 web/ctl.sh who 3
+looking up 3 addresses (a moment for each) ...
+client                   requests  calcs  ran s  kind     lang  country  network      registered to                              name
+8.8.8.8                  3         3      0.004  tool     -     US       GOGL         Google LLC (GOGL)                          dns.google
+2001:41d0:801:2000::/64  2         2      0.742  browser  pl    GB       OVH-PCI-ERI  OVH Ltd                                    -
+1.1.1.1                  1         1      0.003  tool     -     AU       APNIC-LABS   APNIC and Cloudflare DNS Resolver project  one.one.one.one
+```
+
+`tet-webctl own` names the addresses whose requests the overview leaves
+out, and which the other views mark and leave out with `own=0`: those of
+the owner. The machine of the server itself is always one of them.
+
+```console
+# tet-webctl own                               # shows them
+# tet-webctl own 203.0.113.7,2001:db8:1:       # sets them: a whole address, and a beginning of addresses
+# tet-webctl own 203.0.113.0/24                # a network
+# tet-webctl own none                          # nobody
+```
+
+It writes the line `TET_WEB_OWN=...` into the settings file, which the
+server reads again without a restart; the last line of what it prints is
+what the server says about that in its log.
+
+The journal is `/var/db/tet-web/journal` (and `journal.1`, the part
+before it, once it has grown to 64 MiB); only the user of the server reads
+it, because it has the addresses of the clients and what they sent. To
+begin anew: `tet-webctl stop`, remove both files, `tet-webctl start`.
 
 ### Checks
 
@@ -851,8 +1518,11 @@ machine: Caddy obtains the certificate for it.
 `web/deploy.sh` in the checkout copies the tree, builds on the machine,
 installs, restarts the server and checks the site: the page, the API, the
 form, and that plain HTTP only redirects. Without `SITE` the site stays as
-it is, and so do the settings in `/usr/local/etc/tet-web.conf`. The restart
-ends the calculations that run and empties the cache.
+it is, and so do the settings in `/usr/local/etc/tet-web.conf`, the counter
+and the journal. The restart ends the calculations that run and empties
+the cache. The checks of the end are also that the views are not served to
+the network, that `tet-webctl summary` has the journal, and that the guard
+of the calculations runs.
 
 ### When something is wrong
 
@@ -865,6 +1535,8 @@ ends the calculations that run and empties the cache.
 | a setting that was changed is not in use | `tet-webctl log 1`: `SETTINGS not changed:` and the reason |
 | the browser warns about the certificate | `tet-webctl status`, then `/var/log/caddy/caddy.log`; the ports 80 and 443 have to be reachable from outside |
 | a calculation should stop now | `kill` and its PID from `tet-webctl status` |
+| somebody's calculations fill the slots | `tet-webctl running` says whose they are, `tet-webctl users since=24h sort=ran` who made the programs run most |
+| a view says `... is no option of a view` | `tet-webctl views` lists the options |
 
 ### Files
 
@@ -873,6 +1545,7 @@ ends the calculations that run and empties the cache.
 | `/usr/local/etc/tet-web.conf` | the settings that can change while the server runs |
 | `/var/log/tet-web.log` | the log of the server |
 | `/var/db/tet-web/counter` | the counts of the requests and of their clients (`tet_web_counter` in `/etc/rc.conf`) |
+| `/var/db/tet-web/journal`, `journal.1` | the requests, with what their senders said of themselves (`tet_web_journal` in `/etc/rc.conf`) |
 | `/usr/local/etc/caddy/Caddyfile` | the site of the proxy: the name, HTTPS, the redirect |
 | `/var/log/caddy/caddy.log` | the log of the proxy |
 | `/var/db/caddy/` | the certificate and the account at the certificate authority |
@@ -888,4 +1561,4 @@ ends the calculations that run and empties the cache.
 `tet_web_*`, `caddy_*` and `portacl_*` lines from `/etc/rc.conf` and the
 lines marked `# tet-web` from `/etc/pf.conf` (`pfctl -f /etc/pf.conf`), then
 `pw userdel tetweb` and `pkg delete caddy portacl-rc`; `/var/db/tet-web`
-holds the counter.
+holds the counter and the journal.

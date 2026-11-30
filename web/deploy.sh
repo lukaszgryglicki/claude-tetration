@@ -213,5 +213,43 @@ case "$url" in
         done
         ;;
 esac
+# What everybody asked for, and from where, is for that machine alone: the
+# views of the server are not served to the network ...
+hidden=
+for view in /cache "/cache?stats=1" /log /users /summary /running /views; do
+    code=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "$url$view") || code="curl failed"
+    [ "$code" = 404 ] || hidden="$hidden $view ($code)"
+done
+if [ -z "$hidden" ]; then
+    echo "ok   the views of the server are not served to the network"
+else
+    echo "FAIL the network gets$hidden (expected 404)"
+    failed=yes
+fi
+# ... and are there on it, with the requests of before in the journal.
+overview=$(ssh "$host" "sudo /usr/local/bin/tet-webctl summary" 2>&1 | head -n 2) || true
+case "$overview" in
+    "tet-web $revision at "*"the journal has "*" entries, from "*)
+        echo "ok   tet-webctl summary: $(echo "$overview" | tail -n 1)"
+        ;;
+    *)
+        echo "FAIL tet-webctl summary: $overview"
+        failed=yes
+        ;;
+esac
+kept=$(ssh "$host" "sudo stat -f '%Sp %Su' /var/db/tet-web/journal" 2>&1) || true
+if [ "$kept" = "-rw------- tetweb" ]; then
+    echo "ok   the journal is a file of the server alone"
+else
+    echo "FAIL the journal: $kept (expected -rw------- tetweb)"
+    failed=yes
+fi
+# What ends the calculations when the server is gone.
+if ssh "$host" "pgrep -u tetweb -f 'tet-web --guard'" > /dev/null 2>&1; then
+    echo "ok   the guard of the calculations runs"
+else
+    echo "FAIL no tet-web --guard runs there"
+    failed=yes
+fi
 [ "$failed" = no ] || exit 1
 echo "== $url/ serves the page and the API (revision $revision)"

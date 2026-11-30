@@ -30,6 +30,8 @@ case "$1" in
     big) head -c "$2" /dev/zero | tr '\0' 7; printf '\n0\n' ;;
     memory) printf '%s\n0\n' "$(ulimit -v)" ;;
     nice) printf '%s\n0\n' "$(ps -o nice= -p $$ | tr -d ' ')" ;;
+    cpu) printf '%s %s\n0\n' "$(ulimit -S -t)" "$(ulimit -H -t)" ;;
+    spin) ulimit -S -t 1; while :; do :; done ;;
     *) printf '%s|%s|%s\n%s\n' "$mode" "$prec" "$*" "${TET_MT-serial}" ;;
 esac
 "#;
@@ -53,6 +55,9 @@ while IFS= read -r line; do
     case "$line" in
         '') ;;
         slow) echo $$ > "$0.pid"; sleep 30 ;;
+        tree) sleep 30 & echo $! > "$0.child"; pwd > "$0.where"; echo $$ > "$0.pid"; wait ;;
+        cpu) echo "$(ulimit -S -t) $(ulimit -H -t)" ;;
+        spin) ulimit -S -t 1; while :; do :; done ;;
         longer) sleep 5; echo 'done' ;;
         fail) echo 'error: no such thing' >&2; status=1 ;;
         'file '*) printf 'BYTES of %s' "${line#file }" > "${line#file }"; echo "saved ${line#file }" ;;
@@ -289,17 +294,69 @@ impl Drop for Server {
     }
 }
 
+/// Whether the process with this id is there. One that has ended and is
+/// waited for by nobody is still listed, as `Z`: it is not there any more.
+fn runs(pid: &str) -> bool {
+    let listed = forked(|| {
+        Command::new("ps")
+            .args(["-o", "state=", "-p", pid.trim()])
+            .stderr(Stdio::null())
+            .output()
+    })
+    .unwrap();
+    let state = String::from_utf8_lossy(&listed.stdout).trim().to_string();
+    !state.is_empty() && !state.starts_with('Z')
+}
+
 /// Whether the process that the script `slow` became is still there.
 fn slow_process_runs(server: &Server) -> bool {
     let pid = std::fs::read_to_string(server.directory.join("tet.pid")).unwrap();
-    forked(|| {
-        Command::new("kill")
-            .args(["-0", pid.trim()])
-            .stderr(Stdio::null())
-            .status()
+    runs(&pid)
+}
+
+/// The process id that a script wrote into a file beside itself, once it
+/// is there.
+fn written_pid(server: &Server, name: &str) -> String {
+    let file = server.directory.join(name);
+    let started = Instant::now();
+    loop {
+        match std::fs::read_to_string(&file) {
+            Ok(pid) if pid.ends_with('\n') => return pid.trim().to_string(),
+            _ => assert!(started.elapsed() < Duration::from_secs(10), "no {name}"),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Waits, ten seconds at most, until none of the processes is there.
+fn all_gone(pids: &[&str]) -> bool {
+    let started = Instant::now();
+    while pids.iter().any(|pid| runs(pid)) && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    !pids.iter().any(|pid| runs(pid))
+}
+
+/// The guard of a server: the process that it started as `--guard`.
+#[cfg(unix)]
+fn guard_of(server: &Server) -> String {
+    // (each column named by itself: what follows a `=` is its heading)
+    let listed = forked(|| {
+        Command::new("ps")
+            .args(["-ax", "-o", "pid=", "-o", "ppid=", "-o", "command="])
+            .output()
     })
-    .unwrap()
-    .success()
+    .unwrap();
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    let parent = server.child.id().to_string();
+    listed
+        .lines()
+        .find_map(|line| {
+            let mut words = line.split_whitespace();
+            let (pid, ppid) = (words.next()?, words.next()?);
+            (ppid == parent && line.trim_end().ends_with(" --guard")).then(|| pid.to_string())
+        })
+        .unwrap_or_else(|| panic!("the server {parent} has no guard:\n{listed}"))
 }
 
 const BUSY: &str = "all slots are busy calculating; try again later";
@@ -756,6 +813,153 @@ fn the_calculations_end_with_the_server() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(!slow_process_runs(&server), "tet outlived the server");
+}
+
+/// `symbolic-math` runs `tet` for a tetration. What it started ends with
+/// it at the time limit: the limit is the one of the whole calculation.
+#[cfg(unix)]
+#[test]
+fn what_a_calculation_started_ends_with_it_at_the_time_limit() {
+    let server = Server::start(&[("TET_WEB_TIMEOUT", "2")]);
+    let started = Instant::now();
+    let reply = server.get("/sm?expr=tree&format=text");
+    assert!(
+        started.elapsed() >= Duration::from_secs(2) && started.elapsed() < Duration::from_secs(10)
+    );
+    assert_eq!(reply.status, 504);
+    assert!(reply.body.starts_with("error: no result within 2 s, "));
+    let (program, child) = (
+        written_pid(&server, "sm.pid"),
+        written_pid(&server, "sm.child"),
+    );
+    assert!(
+        all_gone(&[&program, &child]),
+        "the program or what it started outlived the limit"
+    );
+}
+
+/// The server may end at any moment and in any way: stopped, replaced by a
+/// new one, ended by the system. Nothing that it was calculating goes on
+/// then, and neither does what a calculation had started: the guard of
+/// the server ends that, and then itself.
+#[cfg(unix)]
+#[test]
+fn nothing_that_was_calculating_outlives_the_server() {
+    let mut server = Server::start(&[("TET_WEB_WAIT", "1")]);
+    assert_eq!(server.get("/?func=tet&base=slow&height=1").status, 202);
+    assert_eq!(server.get("/sm?expr=tree").status, 202);
+    let (tet, program, child) = (
+        written_pid(&server, "tet.pid"),
+        written_pid(&server, "sm.pid"),
+        written_pid(&server, "sm.child"),
+    );
+    let guard = guard_of(&server);
+    for pid in [&tet, &program, &child, &guard] {
+        assert!(runs(pid), "{pid} does not run");
+    }
+    // (ended at once, with no chance to end anything itself)
+    server.child.kill().unwrap();
+    server.child.wait().unwrap();
+    assert!(all_gone(&[&tet]), "tet outlived the server");
+    assert!(all_gone(&[&program]), "symbolic-math outlived the server");
+    assert!(
+        all_gone(&[&child]),
+        "what symbolic-math had started outlived the server"
+    );
+    assert!(all_gone(&[&guard]), "the guard did not end");
+    // What the run had on the disk went with it: the directory in which it
+    // was writing, and the one of all the runs of that server.
+    let run = std::fs::read_to_string(server.directory.join("sm.where")).unwrap();
+    let run = std::path::Path::new(run.trim());
+    let runs = run.parent().unwrap();
+    assert!(
+        runs.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("tet-web-sm-")
+            && run.starts_with(std::env::temp_dir().canonicalize().unwrap()),
+        "{run:?}"
+    );
+    assert!(!run.exists() && !runs.exists(), "{run:?} is still there");
+}
+
+/// The kernel allows a calculation, and each process that it starts, only
+/// so much processor time: twice what it can use within the time limit,
+/// and a minute. That holds without the server. At that time the kernel
+/// ends the process and says why; a little later, ten seconds for each
+/// thread, it would end it without a word.
+#[cfg(unix)]
+#[test]
+fn the_kernel_bounds_the_processor_time_of_a_calculation() {
+    let processors = std::thread::available_parallelism().unwrap().get() as u64;
+    let server = Server::start(&[("TET_WEB_TIMEOUT", "10m"), ("TET_WEB_THREADS", "3")]);
+    let tet = server.get("/?func=tet&base=cpu&height=1&format=text");
+    let told = 2 * 600 * 3 + 60;
+    assert_eq!(tet.body, format!("{told} {}\n0\n", told + 30));
+    let program = server.get("/sm?expr=cpu&format=text");
+    let told = 2 * 600 * processors + 60;
+    assert_eq!(
+        program.body,
+        format!("options: \n{told} {}\n", told + 10 * processors)
+    );
+    // One thread, three hours: what a server has that is told nothing.
+    let usual = Server::start(&[]);
+    let tet = usual.get("/?func=tet&base=cpu&height=1&format=text");
+    let told = 2 * 10_800 + 60;
+    assert_eq!(tet.body, format!("{told} {}\n0\n", told + 10));
+    // A tet that is told 1 as its threads takes every processor.
+    let all = Server::start(&[("TET_WEB_TIMEOUT", "10m"), ("TET_WEB_THREADS", "1")]);
+    let tet = all.get("/?func=tet&base=cpu&height=1&format=text");
+    let told = 2 * 600 * processors + 60;
+    assert_eq!(tet.body, format!("{told} {}\n0\n", told + 10 * processors));
+}
+
+/// A calculation that the kernel ended for its processor time ran into a
+/// limit of the server, and is answered and logged as such, not as a
+/// failure. It had less time than the server allows: the same request is
+/// calculated again. (Here the calculation lowers its own processor time;
+/// on a server that happens when the limit is raised, while a calculation
+/// runs, to more than twice what it was.)
+#[cfg(unix)]
+#[test]
+fn a_calculation_that_used_up_its_processor_time_ran_into_the_limit() {
+    let server = Server::start(&[]);
+    for (target, command) in [
+        ("/?func=tet&base=spin&height=1&format=text", "tet 20 spin 1"),
+        ("/sm?expr=spin&format=text", "symbolic-math spin"),
+    ] {
+        for _ in 0..2 {
+            let reply = server.get(target);
+            assert_eq!(
+                (reply.status, reply.header("X-Cache")),
+                (504, Some("MISS")),
+                "{target}: {}",
+                reply.body
+            );
+            let (limit, rest) = reply
+                .body
+                .strip_prefix("error: no result within ")
+                .and_then(|rest| rest.split_once(" s, "))
+                .unwrap_or_else(|| panic!("{target}: {}", reply.body));
+            assert!(
+                limit.parse::<u64>().is_ok_and(|seconds| seconds < 60)
+                    && rest.starts_with("the limit of this server"),
+                "{target}: {}",
+                reply.body
+            );
+        }
+        // (the line of the log is written after the reply)
+        let logged = format!(" MISS {command}: no result within ");
+        let started = Instant::now();
+        while server.lines_with(&logged).len() < 2 && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let lines = server.lines_with(&logged);
+        assert_eq!(lines.len(), 2, "{lines:#?}");
+        assert!(lines[0].contains(" -> 504 "), "{}", lines[0]);
+    }
+    assert_eq!(server.calls(), ["-q 20 spin 1", "-q 20 spin 1"]);
 }
 
 #[test]
@@ -1389,7 +1593,9 @@ fn symbolic_math_runs_on_its_inputs_and_what_it_printed_is_kept() {
     let line = server.logged("fail%0Atwo -> 422 ");
     assert!(line.contains(" MISS "), "{line}");
     assert!(
-        line.ends_with("symbolic-math one fail two = 4 line(s), 0 file(s): options: "),
+        line.ends_with(
+            "symbolic-math one fail two = 4 line(s), 0 file(s), with an error: options: "
+        ),
         "{line}"
     );
     // The cache of the server lists the runs next to the numbers of tet.
@@ -1621,15 +1827,7 @@ fn a_run_of_symbolic_math_ends_at_the_time_limit_and_continues_when_it_takes_lon
     assert_eq!((reply.status, reply.header("X-Cache")), (504, Some("MISS")));
     assert!(reply.body.starts_with("error: no result within 1 s, "));
     let pid = std::fs::read_to_string(server.directory.join("sm.pid")).unwrap();
-    let alive = forked(|| {
-        Command::new("kill")
-            .args(["-0", pid.trim()])
-            .stderr(Stdio::null())
-            .status()
-    })
-    .unwrap()
-    .success();
-    assert!(!alive);
+    assert!(!runs(&pid));
     drop(server);
     let server = Server::start(&[("TET_WEB_WAIT", "1")]);
     let first = server.get("/sm?expr=longer");
@@ -1888,4 +2086,763 @@ fn the_requests_for_calculations_and_their_clients_are_counted_and_kept_in_a_fil
     );
     drop(server);
     let _ = std::fs::remove_dir_all(&kept);
+}
+
+/// A directory that is not the one of a server, which goes with it: for a
+/// file that another server reads again.
+fn kept_directory(name: &str) -> PathBuf {
+    let kept = std::env::temp_dir().join(format!("tet-web-test-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&kept);
+    std::fs::create_dir(&kept).unwrap();
+    kept
+}
+
+/// The rows of a view between tabs, each as its fields by the names of the
+/// first line.
+fn fields(body: &str) -> Vec<std::collections::HashMap<String, String>> {
+    let mut lines = body.lines();
+    let heads: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
+    lines
+        .map(|line| {
+            let cells: Vec<&str> = line.split('\t').collect();
+            assert_eq!(cells.len(), heads.len(), "{line:?}");
+            heads
+                .iter()
+                .zip(cells)
+                .map(|(head, cell)| (head.to_string(), cell.to_string()))
+                .collect()
+        })
+        .collect()
+}
+
+const FIREFOX: &str = "Mozilla/5.0 (X11; FreeBSD amd64; rv:140.0) Gecko/20100101 Firefox/140.0";
+
+/// The head of a request that a proxy passed on for a browser.
+fn browser(address: &str) -> String {
+    format!(
+        "X-Forwarded-For: {address}\r\nUser-Agent: {FIREFOX}\r\nAccept-Language: pl,en;q=0.7\r\n\
+         Sec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n\
+         X-Request-Proto: HTTP/2.0\r\nX-Request-Tls: tls1.3\r\n"
+    )
+}
+
+/// What a few clients ask of a server whose views the tests look at: a
+/// person who comes from another site, a script, a crawler that says it
+/// is a browser, and the owner.
+fn asked_by_a_few(server: &Server) {
+    let person = browser("203.0.113.5");
+    let from = |page: &str| format!("{person}Referer: {page}\r\n");
+    let page = server.ask("GET", "/", &from("https://forum.example/thread?id=7"));
+    assert_eq!(page.status, 200);
+    let form = "/?format=html&func=tet&numbers=2&base=2&height=3";
+    assert_eq!(server.ask("GET", form, &from("https://test/")).status, 200);
+    let script = "X-Forwarded-For: 198.51.100.9\r\nUser-Agent: curl/8.11.0\r\n";
+    let again = server.ask("GET", "/?func=tet&base=2&height=3", script);
+    assert_eq!((again.status, again.header("X-Cache")), (200, Some("HIT")));
+    assert_eq!(server.ask("GET", "/?func=exp", script).status, 400);
+    let crawler = format!("X-Forwarded-For: 2001:db8:1:2::9\r\nUser-Agent: {FIREFOX}\r\n");
+    assert_eq!(server.ask("GET", "/sm?expr=1%2B1", &crawler).status, 200);
+    assert_eq!(
+        server.ask("GET", "/stats", &browser("192.0.2.44")).status,
+        200
+    );
+}
+
+#[test]
+fn the_journal_has_what_the_senders_said_of_themselves() {
+    let kept = kept_directory("journal");
+    let file = kept.join("journal");
+    let settings = [
+        ("TET_WEB_JOURNAL", file.to_str().unwrap()),
+        ("TET_WEB_OWN", "192.0.2."),
+    ];
+    let server = Server::start(&settings);
+    assert_eq!(
+        server.logged(" - JOURNAL "),
+        format!(
+            "{} - JOURNAL {}: 0 entries read",
+            &server.logged(" - JOURNAL ")[..20],
+            file.display()
+        )
+    );
+    asked_by_a_few(&server);
+    let others = server.get("/log?format=tsv&own=0");
+    assert_eq!(others.status, 200);
+    assert_eq!(
+        others.header("Content-Type"),
+        Some("text/plain; charset=utf-8")
+    );
+    assert_eq!(others.header("Cache-Control"), Some("no-store"));
+    let rows = fields(&others.body);
+    assert_eq!(rows.len(), 5, "{}", others.body);
+    let of = |row: usize, names: &[&str]| -> Vec<String> {
+        names.iter().map(|name| rows[row][*name].clone()).collect()
+    };
+    // The page: who asked, with what, in which language, and from where.
+    assert_eq!(
+        of(
+            0,
+            &[
+                "client", "kind", "own", "method", "status", "via", "program", "outcome", "ran",
+                "target", "command", "agent", "referer", "language", "fetch", "proto", "net",
+            ]
+        ),
+        [
+            "203.0.113.5",
+            "browser",
+            "0",
+            "GET",
+            "200",
+            "-",
+            "-",
+            "-",
+            "-",
+            "/",
+            "",
+            FIREFOX,
+            "https://forum.example/thread?id=7",
+            "pl,en;q=0.7",
+            "same-origin/navigate/document",
+            "HTTP/2.0 tls1.3",
+            "203.0.113.5",
+        ]
+    );
+    assert!(rows[0]["bytes"].parse::<u64>().unwrap() > 1000);
+    assert_eq!(rows[0]["time"].len(), 20);
+    // The calculation of its form: a page of this site is its path.
+    assert_eq!(
+        of(
+            1,
+            &["client", "kind", "status", "via", "program", "outcome", "target", "command"]
+        ),
+        [
+            "203.0.113.5",
+            "browser",
+            "200",
+            "MISS",
+            "tet",
+            "ok",
+            "/?format=html&func=tet&numbers=2&base=2&height=3",
+            "tet 20 2 3",
+        ]
+    );
+    assert_eq!(of(1, &["result", "referer"]), ["tet|20|2 3 serial", "/"]);
+    assert!(rows[1]["ran"].parse::<f64>().is_ok(), "{:?}", rows[1]);
+    // The script found what the person had asked for; then it asked for
+    // what is no calculation.
+    assert_eq!(
+        of(
+            2,
+            &["client", "kind", "via", "program", "outcome", "agent", "referer", "fetch", "proto"]
+        ),
+        [
+            "198.51.100.9",
+            "tool",
+            "HIT",
+            "tet",
+            "ok",
+            "curl/8.11.0",
+            "",
+            "",
+            ""
+        ]
+    );
+    assert_eq!(
+        of(3, &["status", "via", "program", "outcome", "result"]),
+        [
+            "400",
+            "-",
+            "-",
+            "rejected",
+            "func is tet, ate, slog, sroot or ssrt, not \"exp\"",
+        ]
+    );
+    // What says it is a browser and sends none of the headers of one.
+    assert_eq!(
+        of(4, &["client", "kind", "via", "program", "outcome", "net"]),
+        [
+            "2001:db8:1:2::9",
+            "maybe",
+            "MISS",
+            "sm",
+            "ok",
+            "2001:db8:1:2::/64",
+        ]
+    );
+    assert!(rows[4]["command"].starts_with("symbolic-math "));
+    assert!(
+        rows[4]["result"].starts_with("2 line(s), 0 file(s): options:"),
+        "{:?}",
+        rows[4]
+    );
+    // The owner's own, and those of the machine itself, are marked.
+    let mine = fields(&server.get("/log?format=tsv&own=only").body);
+    let whose: Vec<(&str, &str, &str)> = mine
+        .iter()
+        .map(|row| {
+            (
+                row["client"].as_str(),
+                row["own"].as_str(),
+                row["target"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        whose,
+        [
+            ("192.0.2.44", "1", "/stats"),
+            ("127.0.0.1", "1", "/log?format=tsv&own=0"),
+        ]
+    );
+    // The file has every entry as a line, for its owner alone.
+    let text = std::fs::read_to_string(&file).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "tet-web journal 1");
+    assert_eq!(lines.len(), 9, "{text}");
+    assert!(lines[3].contains("\tHIT\ttet\tok\t") && lines[3].ends_with("\tcurl/8.11.0\t\t\t\t\t"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // Another server goes on from the file: the views do not begin anew.
+    drop(server);
+    let server = Server::start(&settings);
+    assert!(
+        server
+            .logged(" - JOURNAL ")
+            .ends_with(&format!("{}: 8 entries read", file.display())),
+        "{}",
+        server.logged(" - JOURNAL ")
+    );
+    let again = server.get("/log?format=tsv&own=0").body;
+    assert_eq!(again, others.body);
+    assert_eq!(server.get("/?func=tet&base=2&height=4").status, 200);
+    let all = fields(&server.get("/log?format=tsv").body);
+    // (the eight of before, the view above, and the calculation)
+    assert_eq!(all.len(), 10);
+    assert_eq!(all[9]["command"], "tet 20 2 4");
+    let _ = std::fs::remove_dir_all(&kept);
+}
+
+#[test]
+fn the_views_say_who_asked_for_what_and_are_for_this_machine_alone() {
+    let server = Server::start(&[("TET_WEB_OWN", "192.0.2.")]);
+    asked_by_a_few(&server);
+    // The clients, the ones with the most calculations first.
+    let users = fields(&server.get("/users?format=tsv&own=0").body);
+    let of = |row: usize, names: &[&str]| -> Vec<String> {
+        names.iter().map(|name| users[row][*name].clone()).collect()
+    };
+    let columns = [
+        "client", "requests", "calcs", "tet", "sm", "hit", "errors", "days", "kind", "lang",
+        "from", "agent",
+    ];
+    assert_eq!(users.len(), 3);
+    assert_eq!(
+        of(0, &columns),
+        [
+            "198.51.100.9",
+            "2",
+            "1",
+            "1",
+            "0",
+            "100%",
+            "1",
+            "1",
+            "tool",
+            "-",
+            "-",
+            "curl/8.11.0"
+        ]
+    );
+    assert_eq!(
+        of(1, &columns),
+        [
+            "203.0.113.5",
+            "2",
+            "1",
+            "1",
+            "0",
+            "0%",
+            "0",
+            "1",
+            "browser",
+            "pl",
+            "https://forum.example",
+            FIREFOX,
+        ]
+    );
+    assert_eq!(
+        of(2, &columns),
+        [
+            "2001:db8:1:2::/64",
+            "1",
+            "1",
+            "0",
+            "1",
+            "0%",
+            "0",
+            "1",
+            "maybe",
+            "-",
+            "-",
+            FIREFOX
+        ]
+    );
+    // In groups: by what sent the requests, and by the calculations.
+    let kinds = server.get("/log?by=kind&own=0&format=tsv").body;
+    let kinds: Vec<(String, String)> = fields(&kinds)
+        .iter()
+        .map(|row| (row["kind"].clone(), row["requests"].clone()))
+        .collect();
+    let named = |kind: &str, count: &str| (kind.to_string(), count.to_string());
+    assert_eq!(
+        kinds,
+        [
+            named("browser", "2"),
+            named("tool", "2"),
+            named("maybe", "1")
+        ]
+    );
+    let commands = server.get("/log?by=command&calcs=1&top=1").body;
+    assert!(
+        commands.starts_with("# 1 of 2 groups by command of 3 entries, from 20")
+            && commands.trim_end().ends_with("Z  tet 20 2 3"),
+        "{commands}"
+    );
+    // The overview is of the others: what the owner and the machine itself
+    // asked is left out of it.
+    let summary = server.get("/summary").body;
+    let lines: Vec<&str> = summary.lines().collect();
+    assert!(
+        lines[0].starts_with("tet-web at 20") && lines[0].contains("Z, up "),
+        "{summary}"
+    );
+    assert!(
+        lines[1].starts_with("the journal has 9 entries, from 20"),
+        "{summary}"
+    );
+    assert_eq!(
+        lines[2],
+        "4 of the entries are of this machine and of the owner's addresses (TET_WEB_OWN): left \
+         out, own=1 counts them"
+    );
+    assert!(
+        summary.contains(
+            "\nthe last hour             5        3         1      3    2   1  33%       1  "
+        ) && summary.contains(
+            "\nall                       5        3         1      3    2   1  33%       1  "
+        ),
+        "{summary}"
+    );
+    assert!(summary.contains("\n== the other sites that requests came from (by=referer)\n"));
+    assert!(
+        summary
+            .trim_end()
+            .ends_with("        1     1  https://forum.example"),
+        "{summary}"
+    );
+    // The rows for people, with a mark at the owner's own and at those of
+    // the machine itself (the test asks with no agent at all).
+    let owner = server.get("/log?client=192.0.2.").body;
+    let lines: Vec<&str> = owner.lines().collect();
+    assert!(
+        lines[0].starts_with("# 1 entries, the last by time, from 20"),
+        "{owner}"
+    );
+    assert!(
+        lines[2].contains("  192.0.2.44  browser*  200  ") && lines[2].ends_with("  GET /stats"),
+        "{owner}"
+    );
+    let last = server.get("/log?own=only&last=1").body;
+    let lines: Vec<&str> = last.lines().collect();
+    assert!(
+        lines[0].starts_with("# 1 of 6 entries, the last by time, from 20"),
+        "{last}"
+    );
+    assert!(
+        lines[2].contains("  127.0.0.1  none*  200  ")
+            && lines[2].ends_with("  GET /log?client=192.0.2."),
+        "{last}"
+    );
+    // The cache by the use of its entries, and in numbers.
+    let cache = server.get("/cache?sort=hits").body;
+    let lines: Vec<&str> = cache.lines().collect();
+    assert_eq!(
+        lines[0],
+        "# 2 kept entries, the ones found most often first; 0 calculations run now (/running)"
+    );
+    assert!(
+        lines[2].starts_with("   1  ") && lines[2].contains("Z  f=tet prec=20 base=2 height=3 "),
+        "{cache}"
+    );
+    assert!(
+        lines[3].starts_with("   0  ")
+            && lines[3].ends_with("Z  f=symbolic-math expr=1+1 lines=2 files=0"),
+        "{cache}"
+    );
+    let numbers = server.get("/cache?stats=1").body;
+    assert!(
+        numbers.starts_with("the cache keeps 2 results in ")
+            && numbers.contains(
+                " bytes; 0 calculations run now\n\
+                 since the server started, of 3 requests for a calculation:\n\
+                 \x20        1  hits     33.3 %  answered from the cache\n\
+                 \x20        2  misses   66.7 %  calculated\n\
+                 \x20        0  waits     0.0 %  waited for a calculation that already ran\n\
+                 0 kept results were dropped for room\n"
+            ),
+        "{numbers}"
+    );
+    // (the listing of before is as it was)
+    let listed = server.get("/cache").body;
+    assert!(listed.starts_with("f=tet prec=20 base=2 height=3 ") && listed.lines().count() == 2);
+    // What runs now, and how long it may.
+    let idle = server.get("/running").body;
+    assert!(
+        idle.starts_with("0 calculations run, at most ")
+            && idle.ends_with(" at a time; each may take 3 hours and is stopped then\n"),
+        "{idle}"
+    );
+    let mut stream = TcpStream::connect(&server.address).unwrap();
+    let slow = "/?func=tet&base=slow&height=0.5";
+    write!(stream, "GET {slow} HTTP/1.1\r\nHost: test\r\n\r\n").unwrap();
+    drop(stream);
+    let running = server.until("/running", |reply| reply.body.contains(" base=slow "));
+    let lines: Vec<&str> = running.body.lines().collect();
+    assert!(
+        lines[0].starts_with("1 calculation runs, at most "),
+        "{}",
+        running.body
+    );
+    assert_eq!(lines[1], "   running        left  client  calculation");
+    // (who asked is known when the request has stopped waiting: this one
+    // still waits, or rather its server does)
+    let cells: Vec<&str> = lines[2].split_whitespace().collect();
+    assert_eq!(cells[1], "s", "{}", running.body);
+    assert_eq!(
+        cells[2..],
+        [
+            "2",
+            "h",
+            "59",
+            "min",
+            "-",
+            "f=tet",
+            "prec=20",
+            "base=slow",
+            "height=0.5"
+        ],
+        "{}",
+        running.body
+    );
+    assert_eq!(lines.len(), 3);
+    // What the views are.
+    let help = server.get("/views").body;
+    assert!(help.starts_with("The views of tet-web. ") && help.contains("\n  /log?by=F  "));
+    // An option that is none is said, with the status of a wrong request.
+    for (target, reason) in [
+        (
+            "/log?first=3",
+            "first is no option of a view: /views lists them",
+        ),
+        (
+            "/users?by=weekday",
+            "by=\"weekday\" is not one of client, net, day, ",
+        ),
+        ("/summary?since=then", "since=\"then\" is no moment: "),
+        (
+            "/cache?sort=age",
+            "sort=\"age\" is not one of hits, longest, size, new, old, used, saved",
+        ),
+        (
+            "/log?text=%zz",
+            "the query has a broken escape in \"text=%zz\"",
+        ),
+        ("/log?last=1&last=2", "the parameter last is given twice"),
+        (
+            "/summary?sort=ran",
+            "sort is no option of the overview, which has its tables as they are",
+        ),
+        (
+            "/users?sort=slowest",
+            "sort=\"slowest\" is not one of requests, calcs, tet, sm, errors, ran, ",
+        ),
+        (
+            "/log?client=203.0.113",
+            "client has \"203.0.113\" is no address (203.0.113.7), no beginning of addresses",
+        ),
+    ] {
+        let refused = server.get(target);
+        assert_eq!(refused.status, 400, "{target}");
+        assert!(
+            refused.body.starts_with(&format!("error: {reason}")) && refused.body.ends_with('\n'),
+            "{target}: {}",
+            refused.body
+        );
+    }
+    // A proxy names the client that it speaks for: what it passes on finds
+    // nothing at these addresses, as at any other that is not served.
+    let nothing = server.get("/nothing");
+    for target in [
+        "/log",
+        "/log?by=client",
+        "/users",
+        "/summary",
+        "/running",
+        "/views",
+        "/cache?stats=1",
+        "/cache?sort=hits",
+    ] {
+        for header in ["X-Forwarded-For: 203.0.113.7", "Via: 1.1 Caddy"] {
+            let passed = server.ask("GET", target, &format!("{header}\r\n"));
+            assert_eq!(
+                (passed.status, passed.body.as_str()),
+                (404, nothing.body.as_str()),
+                "{target} with {header}"
+            );
+        }
+    }
+    assert_eq!(server.get("/log/").status, 404);
+    // Looking is no use of the cache and no calculation.
+    let status = server.get("/status").body;
+    assert!(
+        status.contains("), hits 1, misses 3, waits 0, dropped 0\n"),
+        "{status}"
+    );
+    // The clients in other orders: the one whose calculations ran longest,
+    // the one that asked most of symbolic-math, and by their names.
+    // (the calculation that still runs was started by nobody that is known)
+    let ran = fields(&server.get("/users?format=tsv&own=0&sort=ran&top=1").body);
+    assert_eq!(ran.len(), 1);
+    assert!(
+        ["203.0.113.5", "2001:db8:1:2::/64"].contains(&ran[0]["client"].as_str()),
+        "{ran:?}"
+    );
+    let most = fields(&server.get("/users?format=tsv&own=0&sort=sm&top=1").body);
+    assert_eq!(most[0]["client"], "2001:db8:1:2::/64");
+    let named = fields(&server.get("/users?format=tsv&own=0&sort=name").body);
+    let names: Vec<&str> = named.iter().map(|row| row["client"].as_str()).collect();
+    // (the last one is the client that the proxy of the lines above named)
+    assert_eq!(
+        names,
+        [
+            "198.51.100.9",
+            "2001:db8:1:2::/64",
+            "203.0.113.5",
+            "203.0.113.7"
+        ]
+    );
+    // A client of a table, as the table names it, selects its entries.
+    let network = server
+        .get("/log?client=2001:db8:1:2::/64,198.51.100.9&own=0")
+        .body;
+    assert!(network.starts_with("# 3 entries, "), "{network}");
+    // (a whole address is that address alone)
+    let other = server.get("/log?client=203.0.113.50,198.51.100.90").body;
+    assert!(other.starts_with("# 0 entries, "), "{other}");
+}
+
+#[test]
+fn the_end_of_a_calculation_that_nobody_waited_for_is_an_entry_of_its_client() {
+    let server = Server::start(&[("TET_WEB_WAIT", "1")]);
+    let person = format!(
+        "{}Referer: https://forum.example/\r\n",
+        browser("203.0.113.5")
+    );
+    let first = server.ask("GET", "/?func=tet&base=longer&height=7", &person);
+    assert_eq!(first.status, 202);
+    // While it runs, the machine can see whose it is.
+    let running = server.get("/running").body;
+    assert!(
+        running.starts_with("1 calculation runs, at most ")
+            && running.ends_with("  203.0.113.5  f=tet prec=20 base=longer height=7\n"),
+        "{running}"
+    );
+    server.logged(" - DONE ");
+    let ends = server.until("/log?via=done&format=tsv", |reply| {
+        reply.body.lines().count() == 2
+    });
+    let end = &fields(&ends.body)[0];
+    let of =
+        |names: &[&str]| -> Vec<&str> { names.iter().map(|name| end[*name].as_str()).collect() };
+    assert_eq!(
+        of(&[
+            "client", "kind", "method", "status", "via", "program", "outcome", "target", "command",
+            "result", "agent", "referer", "language",
+        ]),
+        [
+            "203.0.113.5",
+            "browser",
+            "DONE",
+            "200",
+            "DONE",
+            "tet",
+            "ok",
+            "",
+            "tet 20 longer 7",
+            "7 0",
+            FIREFOX,
+            "https://forum.example/",
+            "pl,en;q=0.7",
+        ]
+    );
+    let ran: f64 = end["ran"].parse().unwrap();
+    assert!((4.5..20.0).contains(&ran), "{ran}");
+    // The client asked once; the time of the program is on its account.
+    let users = fields(&server.get("/users?format=tsv&own=0").body);
+    assert_eq!(users.len(), 1);
+    assert_eq!(
+        (users[0]["requests"].as_str(), users[0]["calcs"].as_str()),
+        ("1", "1")
+    );
+    let seconds: f64 = users[0]["ran s"].parse().unwrap();
+    assert!((4.5..20.0).contains(&seconds), "{seconds}");
+    let longest = server.get("/log?sort=longest&top=1&own=0").body;
+    assert!(
+        longest.lines().nth(2).unwrap().contains("  DONE  ")
+            && longest
+                .trim_end()
+                .ends_with("  tet   tet 20 longer 7 = 7 0"),
+        "{longest}"
+    );
+}
+
+#[test]
+fn the_log_of_a_server_of_before_becomes_the_journal_of_this_one() {
+    let kept = kept_directory("import");
+    let directory = fixture_directory();
+    let log = "2026-11-14T07:30:47Z tet-web listening on 127.0.0.1:8080: tet=/usr/local/bin/tet\n\
+               2026-11-14T07:30:48Z 127.0.0.1 GET /healthz -> 200 0.000s \n\
+               2026-11-14T14:53:49Z 203.0.113.5 GET /?func=ate&base=2&value=65536&format=text -> 200 1.721s \
+               MISS 1.721s tet --ate 20 2 65536 = 4.0000000000000000000 0\n\
+               2026-11-27T01:59:19Z 2001:db8:1:2::9 GET /?format=html&func=ssrt&value=650&height=-0.47 -> 200 \
+               300.001s MISS tet --ssrt 20 650 -0.47: still running after 5 minutes\n\
+               Nov 27 03:00:00 ovh newsyslog[42836]: logfile turned over due to size>5000K\n\
+               2026-11-27T07:54:19Z - DONE tet --ssrt 20 650 -0.47 -> 504 21600.008s: no result within 6 hours, \
+               the limit of this server\n";
+    let mut import = forked(|| {
+        command(&directory, &[])
+            .arg("--import-log")
+            .stdin(Stdio::piped())
+            .spawn()
+    })
+    .unwrap();
+    import
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(log.as_bytes())
+        .unwrap();
+    let output = import.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "tet-web: 3 requests and 1 ends of calculations are now lines of a journal; 2 other \
+         lines of the log are none\n"
+    );
+    let journal = String::from_utf8(output.stdout).unwrap();
+    assert!(journal.starts_with("tet-web journal 1\n2026-11-14T07:30:48Z\t127.0.0.1\tGET\t200\t"));
+    assert_eq!(journal.lines().count(), 5);
+    let file = kept.join("journal");
+    std::fs::write(&file, &journal).unwrap();
+    // A server that begins with that file has the history in its views:
+    // nothing is known of the senders, and the end of the calculation that
+    // took six hours is that of the client who had asked for it.
+    let server = Server::start_in(directory, &[("TET_WEB_JOURNAL", file.to_str().unwrap())]);
+    assert!(server.logged(" - JOURNAL ").ends_with(": 4 entries read"));
+    let days = server.get("/log?by=day&own=0&format=tsv").body;
+    let days: Vec<(String, String, String, String)> = fields(&days)
+        .iter()
+        .map(|row| {
+            (
+                row["day"].clone(),
+                row["requests"].clone(),
+                row["errors"].clone(),
+                row["ran s"].clone(),
+            )
+        })
+        .collect();
+    let day = |day: &str, requests: &str, errors: &str, ran: &str| {
+        (
+            day.to_string(),
+            requests.to_string(),
+            errors.to_string(),
+            ran.to_string(),
+        )
+    };
+    assert_eq!(
+        days,
+        [
+            day("2026-11-14", "1", "0", "1.721"),
+            day("2026-11-27", "1", "1", "21600")
+        ]
+    );
+    let end = fields(&server.get("/log?via=done&format=tsv").body);
+    assert_eq!(
+        (
+            end[0]["client"].as_str(),
+            end[0]["kind"].as_str(),
+            end[0]["outcome"].as_str()
+        ),
+        ("2001:db8:1:2::9", "old", "timeout")
+    );
+    // What this server is asked now stands after it, with its sender.
+    assert_eq!(
+        server
+            .ask("GET", "/?func=tet&base=2&height=3", &browser("203.0.113.5"))
+            .status,
+        200
+    );
+    let user = fields(&server.get("/users?client=203.0.113.5&format=tsv").body);
+    assert_eq!(
+        (
+            user[0]["requests"].as_str(),
+            user[0]["days"].as_str(),
+            user[0]["kind"].as_str()
+        ),
+        ("2", "2", "browser")
+    );
+    assert!(std::fs::read_to_string(&file).unwrap().lines().count() > 6);
+    let _ = std::fs::remove_dir_all(&kept);
+}
+
+/// What a client sends is as long as the client wants: the journal keeps
+/// a bounded part of it, and the server answers as before.
+#[test]
+fn a_request_that_is_long_is_an_entry_that_is_not() {
+    let server = Server::start(&[]);
+    let long = "x".repeat(12_000);
+    let asked = server.ask(
+        "GET",
+        &format!("/api?format={long}"),
+        &format!(
+            "User-Agent: {}\r\nX-Forwarded-For: {}\r\n",
+            "a".repeat(900),
+            "9".repeat(900)
+        ),
+    );
+    assert_eq!(asked.status, 400);
+    let odd = server.ask("QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ", "/", "");
+    assert_eq!(odd.status, 405);
+    let rows = fields(&server.get("/log?format=tsv").body);
+    assert_eq!(rows.len(), 2);
+    let count = |row: usize, name: &str| rows[row][name].chars().count();
+    assert_eq!(
+        (
+            count(0, "client"),
+            count(0, "result"),
+            count(0, "agent"),
+            rows[0]["outcome"].as_str()
+        ),
+        (64, 512, 403, "rejected")
+    );
+    assert!(count(0, "target") <= 2048, "{}", count(0, "target"));
+    assert!(rows[0]["result"].starts_with("format is json, text or html, not \"xxx"));
+    assert_eq!(
+        (rows[1]["method"].as_str(), rows[1]["status"].as_str()),
+        ("QQQQQQQQQQQQQQQ…", "405")
+    );
 }

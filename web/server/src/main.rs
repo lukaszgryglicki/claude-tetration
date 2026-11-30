@@ -14,11 +14,14 @@
 mod api;
 mod cache;
 mod counter;
+mod guard;
 mod http;
+mod journal;
 mod page;
 mod run;
 mod settings;
 mod sm;
+mod views;
 
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -30,7 +33,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use api::{Format, Job, Outcome, Pending};
 use cache::{Cache, Found, Listed, Source, Ticket};
 use counter::Counter;
+use guard::Guard;
 use http::{Request, Response, Unread};
+use journal::Journal;
 use page::{Answer as Replied, Asked, Form, Shown, Site};
 use run::{Runner, Slots};
 use settings::Shared;
@@ -56,9 +61,10 @@ const CONNECTIONS: usize = 256;
 
 const USAGE: &str = "\
 Usage: tet-web
+       tet-web --import-log < LOG > JOURNAL
 
-  Serves a web page and an HTTP API for the tet binary. There are no
-  arguments; the settings are environment variables:
+  Serves a web page and an HTTP API for the tet binary. The settings are
+  environment variables:
 
     TET_WEB_LISTEN      address to listen on                 127.0.0.1:8080
     TET_WEB_TET         the tet program                      tet
@@ -67,6 +73,13 @@ Usage: tet-web
     TET_WEB_REVISION    text shown as the version            (none)
     TET_WEB_COUNTER     a file that keeps the counts of the  (none: they
                         requests and of the clients          begin at 0)
+    TET_WEB_JOURNAL     a file that keeps the requests, with (none: memory
+                        what their senders said of           alone, until
+                        themselves, for the views            the server ends)
+    TET_WEB_HISTORY     requests that the views have         100000
+    TET_WEB_HISTORY_MB  most memory for them, in MiB         128
+    TET_WEB_JOURNAL_MB  size in MiB at which that file is    64
+                        turned over (one older file stays)
     TET_WEB_CONFIG      a file with the settings below       (none)
 
   The settings below can stand in that file as well, as lines NAME=value.
@@ -79,6 +92,11 @@ Usage: tet-web
     TET_WEB_THREADS     threads of one tet (its TET_MT)      one
     TET_WEB_MEMORY_MB   address space of one tet, in MiB     unlimited
     TET_WEB_NICE        niceness of one tet, up to 20        that of the server
+    TET_WEB_OWN         the owner's addresses, with commas   (none)
+                        between them: whole ones, beginnings
+                        that end with a . or a :, networks
+                        (203.0.113.7,2001:db8:1:,10.0.0.0/8);
+                        the views can leave them out
 
   A time is a number of seconds, or of minutes, hours or days: 90m, 3h, 2d.
 
@@ -99,12 +117,27 @@ Usage: tet-web
   GET /cache              the kept results and the calculations that run,
                           one a line; only for a request from this machine
                           that no proxy passed on
+  GET /summary, /log, /users, /running, /cache?sort=..., /cache?stats=1
+                          who asked for what, how often, from where, and
+                          how long it took: the views of the journal and of
+                          the cache, for this machine alone as well.
+                          GET /views lists them and their options
   GET /healthz            ok
 
   A calculation that is not ready when its request has waited continues,
   for as long as it may take: the reply says so (status 202), and the same
   request again finds it running, or its result. When all slots are taken
   a new calculation is turned away at once (status 503).
+
+  No calculation outlives its limit. When it has run for TET_WEB_TIMEOUT
+  it is stopped, with everything that it started. When the server ends,
+  however that happens, what was running is stopped as well: a process of
+  its own, which the server starts as tet-web --guard, sees to that. And
+  the kernel bounds the processor time of every calculation.
+
+  tet-web --import-log reads the lines of a log of the server and writes
+  them as the lines of a journal: the history of a server from before it
+  kept one (cat the logs, the oldest first, into it).
 ";
 
 /// What a computation is: a number of `tet`, or a run of `symbolic-math`.
@@ -151,6 +184,13 @@ struct Server {
     /// What the log says about the file of the counter, when it could not
     /// be used as it was.
     counter_remark: Option<String>,
+    /// What ends the calculations that are left when the server is gone.
+    guard: Guard,
+    guard_remark: Option<String>,
+    /// The requests, with what their senders said of themselves: for the
+    /// views.
+    journal: Journal,
+    journal_remark: Option<String>,
 }
 
 fn setting<T: std::str::FromStr>(name: &str, default: T) -> Result<T, String> {
@@ -214,6 +254,27 @@ impl Server {
                 .filter(|path| !path.is_empty())
                 .map(PathBuf::from),
         );
+        let (guard, guard_remark) = Guard::start();
+        // (what a run wrote goes when it ends; what the runs of a server
+        // that has ended had written, the guard takes away)
+        if let Some(sm) = &sm {
+            guard.clears(&sm.work);
+        }
+        let megabytes = setting("TET_WEB_JOURNAL_MB", 64u64)?;
+        let room = setting("TET_WEB_HISTORY_MB", 128u64)?
+            .checked_mul(1 << 20)
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .ok_or("TET_WEB_HISTORY_MB is too large")?;
+        let (journal, journal_remark) = Journal::open(
+            std::env::var_os("TET_WEB_JOURNAL")
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from),
+            setting("TET_WEB_HISTORY", 100_000usize)?,
+            room,
+            megabytes
+                .checked_mul(1 << 20)
+                .ok_or("TET_WEB_JOURNAL_MB is too large")?,
+        );
         let server = Server {
             runner,
             sm,
@@ -232,6 +293,10 @@ impl Server {
             connections: AtomicUsize::new(0),
             counter,
             counter_remark: remark,
+            guard,
+            guard_remark,
+            journal,
+            journal_remark,
         };
         Ok((server, listen))
     }
@@ -297,25 +362,56 @@ impl Server {
         let asked = ticket.running().asked();
         let outcome = match (self.slots.take(self.settings.now().jobs), job, &self.sm) {
             (None, ..) => Outcome::Busy,
-            (Some(_slot), Work::Tet(job), _) => self.runner.run(job, &self.settings),
-            (Some(_slot), Work::Sm(program), Some(sm)) => sm.run(program, &self.settings),
+            (Some(_slot), Work::Tet(job), _) => self.runner.run(job, &self.settings, &self.guard),
+            (Some(_slot), Work::Sm(program), Some(sm)) => {
+                sm.run(program, &self.settings, &self.guard)
+            }
             (Some(_slot), Work::Sm(_), None) => Outcome::Failed {
                 message: "symbolic-math is not installed on this server".into(),
             },
         };
         // No request waited for the end of a long computation: the log has it.
         let age = asked.elapsed();
-        if age > self.settings.now().wait {
+        let ended = (age > self.settings.now().wait).then(|| {
+            let (command, logged) = (api::brief(&job.command(), 300), outcome.logged());
             println!(
-                "{} - DONE {} -> {} {:.3}s{}",
+                "{} - DONE {command} -> {} {:.3}s{logged}",
                 timestamp(SystemTime::now()),
-                api::brief(&job.command(), 300),
                 outcome.status(),
                 age.as_secs_f64(),
-                outcome.logged(),
             );
-        }
+            (command, logged, outcome.status())
+        });
         ticket.finish(outcome);
+        // The journal has it as well, for the client whose request started
+        // the calculation and stopped waiting for it. That request may be
+        // writing its reply at this very moment, and is an entry only after
+        // that: it is looked for more than once.
+        if let Some((command, logged, status)) = ended {
+            // (the request is an entry of when it stopped waiting, which
+            // is after the calculation was asked for)
+            let since = journal::now().saturating_sub(age.as_secs() + 2);
+            let mut starter = self.journal.starter(&command, since);
+            for _ in 0..5 {
+                if starter.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                starter = self.journal.starter(&command, since);
+            }
+            let remark = self.journal.append(|names| {
+                journal::Entry::of_end(
+                    names,
+                    journal::now(),
+                    starter.as_deref(),
+                    &command,
+                    status,
+                    age.as_secs_f64(),
+                    &logged,
+                )
+            });
+            self.journal_said(remark);
+        }
     }
 
     /// The reply to a query of the API, and what the log says about it;
@@ -707,6 +803,170 @@ impl Server {
         lines
     }
 
+    /// What the journal said about its file goes into the log.
+    fn journal_said(&self, remark: Option<String>) {
+        if let Some(remark) = remark {
+            println!("{} - JOURNAL {remark}", timestamp(SystemTime::now()));
+        }
+    }
+
+    /// The entries of the cache for its views, and how many calculations
+    /// run.
+    fn kept_entries(&self) -> (Vec<views::Kept>, usize) {
+        let mut kept = Vec::new();
+        let mut running = 0;
+        for (key, entry) in self.cache.surveyed() {
+            let cache::Surveyed::Kept(outcome, bytes, told) = entry else {
+                running += 1;
+                continue;
+            };
+            let (program, line) = match (Job::of_key(&key), Program::of_key(&key)) {
+                (Some(job), _) => (journal::Program::Tet, api::listed(&job, Ok(&outcome))),
+                (None, Some(program)) => (journal::Program::Sm, sm::listed(&program, Ok(&outcome))),
+                (None, None) => continue,
+            };
+            // (what the time limit stopped ran as long as the limit)
+            let seconds = match &*outcome {
+                Outcome::Timeout { limit } => Some(*limit as f64),
+                other => other.seconds(),
+            };
+            kept.push(views::Kept {
+                program,
+                hits: told.hits,
+                seconds,
+                bytes,
+                made: told.made,
+                last: told.last,
+                line,
+            });
+        }
+        (kept, running)
+    }
+
+    /// The calculations that run now: how long each has run, what is left
+    /// of its time limit, who asked for it, and what it is. The client is
+    /// known when its request has stopped waiting: until then it is asking.
+    fn running(&self) -> String {
+        let now = self.settings.now();
+        let mut rows = Vec::new();
+        for (key, entry) in self.cache.listed() {
+            let Listed::Running(asked) = entry else {
+                continue;
+            };
+            let age = asked.elapsed();
+            let (line, command) = match (Job::of_key(&key), Program::of_key(&key)) {
+                (Some(job), _) => (api::listed(&job, Err(age)), job.command()),
+                (None, Some(program)) => (sm::listed(&program, Err(age)), program.command()),
+                (None, None) => continue,
+            };
+            // (the listing says how long it has run: here a column does)
+            let line = line
+                .rsplit_once(" running=")
+                .map_or(line.clone(), |(what, _)| what.to_string());
+            let since = journal::now().saturating_sub(age.as_secs() + 2);
+            let client = self
+                .journal
+                .starter(&api::brief(&command, 300), since)
+                .map_or("-".to_string(), |starter| starter.client.to_string());
+            let left = now.timeout.saturating_sub(age);
+            rows.push((
+                api::span(age.as_secs()),
+                api::span(left.as_secs()),
+                client,
+                line,
+            ));
+        }
+        let mut text = format!(
+            "{}, at most {} at a time; each may take {} and is stopped then\n",
+            match rows.len() {
+                1 => "1 calculation runs".to_string(),
+                count => format!("{count} calculations run"),
+            },
+            now.jobs,
+            api::span(now.timeout.as_secs()),
+        );
+        if !rows.is_empty() {
+            let width = rows.iter().map(|row| row.2.len()).max().unwrap_or(0).max(6);
+            text.push_str(&format!(
+                "{:>10}  {:>10}  {:<width$}  calculation\n",
+                "running", "left", "client"
+            ));
+            for (age, left, client, line) in rows {
+                text.push_str(&format!(
+                    "{age:>10}  {left:>10}  {client:<width$}  {line}\n"
+                ));
+            }
+        }
+        text
+    }
+
+    /// A view of the journal or of the cache (`views.rs`), for this
+    /// machine alone.
+    fn viewed(&self, path: &str, query: &str) -> Response {
+        let refused = |reason: String| Response::text(400, format!("error: {reason}\n"));
+        let query = match http::parse_query(query) {
+            Ok(query) => query,
+            Err(reason) => return refused(reason),
+        };
+        let now = journal::now();
+        let own = self.settings.now().own;
+        let body = match path {
+            "/views" => views::HELP.to_string(),
+            "/running" => self.running(),
+            "/cache" => {
+                let options = match views::CacheOptions::parse(&query) {
+                    Ok(options) => options,
+                    Err(reason) => return refused(reason),
+                };
+                let (kept, running) = self.kept_entries();
+                if options.stats {
+                    let counts = self.cache.counts();
+                    let counts = views::CacheCounts {
+                        hits: counts.hits,
+                        misses: counts.misses,
+                        waits: counts.waits,
+                        dropped: counts.dropped,
+                        bytes: counts.bytes,
+                        limit: self.cache.limit(),
+                    };
+                    views::cache_stats(&kept, running, &counts)
+                } else {
+                    views::cache_table(&kept, running, &options)
+                }
+            }
+            _ => {
+                let view = match path {
+                    "/users" => views::View::Users,
+                    "/summary" => views::View::Summary,
+                    _ => views::View::Log,
+                };
+                let options = match views::Options::parse(&query, now, view) {
+                    Ok(options) => options,
+                    Err(reason) => return refused(reason),
+                };
+                // (the entries as they are now: the requests that arrive
+                // meanwhile do not wait for the view)
+                let entries = self.journal.entries();
+                match path {
+                    "/summary" => {
+                        let revision = match self.revision.as_str() {
+                            "" => String::new(),
+                            revision => format!(" {revision}"),
+                        };
+                        let title = format!(
+                            "tet-web{revision} at {}, up {}",
+                            journal::stamp(now),
+                            api::span(self.started.elapsed().as_secs())
+                        );
+                        views::summary(&entries, &options, &own, now, &title)
+                    }
+                    _ => views::shown(&entries, &options, &own),
+                }
+            }
+        };
+        Response::text(200, body).with("Cache-Control", "no-store")
+    }
+
     /// The reply to a request and what the log says about it. `direct`: the
     /// request came from this machine, and no proxy passed it on.
     fn respond(self: &Arc<Self>, request: &Request, direct: bool) -> (Response, Option<String>) {
@@ -759,8 +1019,11 @@ impl Server {
             "/stats" => reply(200, Format::Json, self.stats()),
             "/status" => Response::text(200, self.status()),
             // What everybody asked for is shown to this machine alone.
-            "/cache" if direct => {
+            "/cache" if direct && query.is_empty() => {
                 Response::text(200, self.cached()).with("Cache-Control", "no-store")
+            }
+            "/cache" | "/log" | "/users" | "/summary" | "/running" | "/views" if direct => {
+                self.viewed(&request.path, query)
             }
             "/robots.txt" => Response::text(
                 200,
@@ -822,17 +1085,39 @@ impl Server {
             };
             self.counter.count(program, &client);
         }
+        let seconds = started.elapsed().as_secs_f64();
+        // The journal has what the log has, and what the sender said of
+        // itself.
+        let sender = journal::Sender::of(|name| request.header(name));
+        let bytes = match request.method.as_str() {
+            "HEAD" => 0,
+            _ => response.body.len() as u64,
+        };
+        let remark = self.journal.append(|names| {
+            journal::Entry::of_request(
+                names,
+                journal::now(),
+                &client,
+                &request.method,
+                &api::brief(&target, 2000),
+                response.status,
+                seconds,
+                bytes,
+                &note,
+                &sender,
+            )
+        });
+        self.journal_said(remark);
         let note = match note.as_str() {
             "" => note,
             said => format!(" {said}"),
         };
         println!(
-            "{} {client} {} {} -> {} {:.3}s{note}",
+            "{} {client} {} {} -> {} {seconds:.3}s{note}",
             timestamp(SystemTime::now()),
             request.method,
             api::brief(&target, 300),
             response.status,
-            started.elapsed().as_secs_f64(),
         );
     }
 }
@@ -901,9 +1186,32 @@ fn timestamp(time: SystemTime) -> String {
 }
 
 fn main() -> ExitCode {
-    if std::env::args().len() > 1 {
-        print!("{USAGE}");
-        return ExitCode::from(2);
+    let mut arguments = std::env::args().skip(1);
+    match (arguments.next().as_deref(), arguments.next()) {
+        (None, _) => {}
+        // (the server starts itself like this, see guard.rs)
+        (Some("--guard"), None) => return guard::run(),
+        (Some("--import-log"), None) => {
+            let (input, output) = (std::io::stdin(), std::io::stdout());
+            let written = journal::import(input.lock(), std::io::BufWriter::new(output.lock()));
+            return match written {
+                Ok([requests, ends, others]) => {
+                    eprintln!(
+                        "tet-web: {requests} requests and {ends} ends of calculations are now \
+                         lines of a journal; {others} other lines of the log are none"
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("tet-web: the journal could not be written: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        _ => {
+            print!("{USAGE}");
+            return ExitCode::from(2);
+        }
     }
     let (server, listen) = match Server::from_environment() {
         Ok(found) => found,
@@ -932,6 +1240,12 @@ fn main() -> ExitCode {
     );
     if let Some(remark) = &server.counter_remark {
         println!("{} - COUNTER {remark}", timestamp(SystemTime::now()));
+    }
+    if let Some(remark) = &server.guard_remark {
+        println!("{} - GUARD {remark}", timestamp(SystemTime::now()));
+    }
+    if let Some(remark) = &server.journal_remark {
+        println!("{} - JOURNAL {remark}", timestamp(SystemTime::now()));
     }
     // The settings file is read again whenever it changes.
     server.settings.watch(|read| {

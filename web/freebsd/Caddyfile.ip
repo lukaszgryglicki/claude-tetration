@@ -3,5 +3,10 @@
 
 :80 {
 	encode zstd gzip
-	reverse_proxy 127.0.0.1:8080
+	# The server keeps, for its views, how each request came: the protocol.
+	# What a client says of that itself is replaced, or taken away.
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Request-Proto {http.request.proto}
+		header_up -X-Request-Tls
+	}
 }

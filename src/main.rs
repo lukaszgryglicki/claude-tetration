@@ -14,6 +14,8 @@ Usage: tet [--quiet|--silent|-q] <precision_digits> <base_re> <base_im> <height_
        tet [-q] --pen          <precision_digits> <base> <height>
        tet [-q] --plog         <precision_digits> <base> <value>
        tet [-q] --proot        <precision_digits> <value> <height>
+       tet [-q] --lzer|--lzinv <precision_digits> <x> <y> <base>
+       tet [-q] --lzer|--lzinv <precision_digits> <x_re> <x_im> <y_re> <y_im> <base_re> <base_im>
 
   Computes complex tetration F_b(h), where F_b(0) = 1 and F_b(z+1) = b^F_b(z).
   The three modes concern one equation, b^^h = value (that is, F_b(h) = value):
@@ -48,6 +50,16 @@ Usage: tet [--quiet|--silent|-q] <precision_digits> <base_re> <base_im> <height_
 
   Zeration, the operation before addition, needs no mode: it is the function
   zer of the expressions below, a∘b = b + 1 (see the functions).
+
+  --lzer and --lzinv: logarithmic zeration, an operation of three numbers
+  that is NOT of the family of addition, multiplication, powers, tetration
+  and pentation (whose zeration is the b + 1 above, with the inverse c - 1):
+    --lzer   x, y, base b   prints log_b(b^x + b^y)
+    --lzinv  x, y, base b   prints log_b(b^x - b^y), the w with lzer(w, y, b) = x
+  Addition distributes over it as multiplication does over addition. The
+  three numbers may be complex, the base too (principal logarithms); the
+  bases 0 and 1 are refused. With the base 2 the --lzer of x and x is x + 1,
+  with the base e it is x + ln 2.
 
 Arguments:
   precision_digits     positive integer; number of decimal digits of precision
@@ -117,12 +129,18 @@ Examples:
   tet --plog 30 2 65536   # the height h with 2^^^h = 65536, i.e. 3
   tet --proot 30 65536 3  # the base b with b^^^3 = 65536, i.e. 2
   tet 30 '2^^^0.5' '1∘1'  # (2^^^0.5)^^2: pentation and zeration as operators
+  tet --lzer 30 2 3 e     # ln(e^2 + e^3) = 3.31326168751822283404899549497
+  tet --lzer 30 3 3 2     # log_2(2^3 + 2^3) = 4: base 2 gives the successor
+  tet --lzinv 30 4 3 2    # log_2(2^4 - 2^3) = 3
 ";
 
 /// A function of two complex numbers, and the same with each number as its
 /// real and its imaginary part.
 type Complex = fn(&str, &str, &str) -> Result<(String, String), String>;
 type Parts = fn(&str, &str, &str, &str, &str) -> Result<(String, String), String>;
+/// A function of three complex numbers, and the same with their six parts.
+type Three = fn(&str, &str, &str, &str) -> Result<(String, String), String>;
+type ThreeParts = fn(&str, [&str; 6]) -> Result<(String, String), String>;
 
 fn usage() -> String {
     USAGE
@@ -166,16 +184,31 @@ fn main() -> ExitCode {
             tetration::proot_str,
         ),
     ];
+    // The functions of three numbers.
+    let triples: [(&str, Three, ThreeParts); 2] = [
+        ("--lzer", tetration::lzer_complex_str, tetration::lzer_str),
+        (
+            "--lzinv",
+            tetration::lzinv_complex_str,
+            tetration::lzinv_str,
+        ),
+    ];
     let flagged = |flags: &[&str]| args.iter().skip(1).any(|arg| flags.contains(&arg.as_str()));
     let chosen: Vec<(Complex, Parts)> = modes
         .iter()
         .filter(|(flags, ..)| flagged(flags))
         .map(|(_, complex, parts)| (*complex, *parts))
         .collect();
+    let triple: Vec<(Three, ThreeParts)> = triples
+        .iter()
+        .filter(|(flag, ..)| flagged(&[flag]))
+        .map(|(_, complex, parts)| (*complex, *parts))
+        .collect();
     args.retain(|arg| {
         !modes
             .iter()
             .any(|(flags, ..)| flags.contains(&arg.as_str()))
+            && !triples.iter().any(|(flag, ..)| flag == arg)
     });
 
     if args.len() == 2 && (args[1] == "--help" || args[1] == "-h") {
@@ -183,15 +216,23 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     // One mode at most: two of them are a usage error.
-    let mode: Option<(Complex, Parts)> = match chosen[..] {
-        [] => Some((tetration::tetrate_complex_str, tetration::tetrate_str)),
-        [mode] => Some(mode),
+    let mode: Option<(Complex, Parts)> = match (&chosen[..], &triple[..]) {
+        ([], []) => Some((tetration::tetrate_complex_str, tetration::tetrate_str)),
+        ([mode], []) => Some(*mode),
         _ => None,
     };
-    let result = match (mode, &args[1..]) {
-        (Some((complex, _)), [digits, first, second]) => Some(complex(digits, first, second)),
-        (Some((_, parts)), [digits, first_re, first_im, second_re, second_im]) => {
+    let result = match (mode, &triple[..], &args[1..]) {
+        (Some((complex, _)), _, [digits, first, second]) => Some(complex(digits, first, second)),
+        (Some((_, parts)), _, [digits, first_re, first_im, second_re, second_im]) => {
             Some(parts(digits, first_re, first_im, second_re, second_im))
+        }
+        (None, [(complex, _)], [digits, x, y, base]) if chosen.is_empty() => {
+            Some(complex(digits, x, y, base))
+        }
+        (None, [(_, parts)], [digits, x_re, x_im, y_re, y_im, base_re, base_im])
+            if chosen.is_empty() =>
+        {
+            Some(parts(digits, [x_re, x_im, y_re, y_im, base_re, base_im]))
         }
         _ => None,
     };

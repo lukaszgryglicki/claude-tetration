@@ -35,7 +35,8 @@ pub struct Site<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Form {
     pub func: Func,
-    /// Four real numbers, not two complex ones.
+    /// The real and the imaginary part of every number (four real numbers,
+    /// six for a logarithmic zeration), not the complex numbers themselves.
     pub four: bool,
     pub prec: String,
     /// The fields of the numbers with their values, in the order of the
@@ -55,11 +56,17 @@ fn example(func: Func, name: &str) -> &'static str {
         return "0";
     }
     match (func, name.trim_end_matches("_re")) {
-        (Func::Tet | Func::Slog, "base") => "2",
-        (Func::Tet, _) => "0.5",
-        (Func::Slog, _) => "65536",
+        (Func::Tet | Func::Slog | Func::Pen | Func::Plog, "base") => "2",
+        (Func::Tet | Func::Pen, _) => "0.5",
+        (Func::Slog | Func::Plog, _) => "65536",
         (Func::Sroot, "value") => "16",
         (Func::Sroot, _) => "3",
+        (Func::Proot, "value") => "4",
+        (Func::Proot, _) => "2",
+        // The base e; with the base 2 the zeration of x and x is x + 1.
+        (Func::Lzer | Func::Lzinv, "base") => "e",
+        (Func::Lzer, "x") | (Func::Lzinv, "y") => "2",
+        (Func::Lzer | Func::Lzinv, _) => "3",
     }
 }
 
@@ -76,17 +83,13 @@ impl Form {
                 .map(|(_, value)| value.as_str())
         };
         let func = get("func").and_then(Func::named).unwrap_or(Func::Tet);
-        let two = func.numbers().map(str::to_string);
-        let parts: Vec<String> = two
-            .iter()
-            .flat_map(|number| [format!("{number}_re"), format!("{number}_im")])
-            .collect();
+        let (two, parts) = (func.parameters(false), func.parameters(true));
         let four = match get("numbers") {
             Some("4") => true,
             Some("2") => false,
             _ => parts.iter().any(|name| get(name).is_some()),
         };
-        let names = if four { parts } else { two.to_vec() };
+        let names = if four { parts } else { two };
         let complete = get("show").is_none() && names.iter().all(|name| get(name).is_some());
         let fields = names
             .into_iter()
@@ -177,7 +180,7 @@ pub struct Asked {
 const FIRST: &str = "x^2 - 5x + 6 = 0\nintegrate(x^2*e^(-x), x, 0, inf)\nN(pi, 50)";
 
 /// What the page offers to run at a click: a name and the inputs.
-const EXAMPLES: [(&str, &str); 56] = [
+const EXAMPLES: [(&str, &str); 57] = [
     ("simplify", "10*x - (2+3)*x\nsin(x)^2 + cos(x)^2\n(x^2 - 1)/(x - 1)"),
     ("solve", "x^2 - 5x + 6 = 0\nsin(x) = 0\nx^5 + x = i"),
     ("a system", "x + y = 3, x - y = 1\nsolve([x^2 + y^2 = 25, x - y = 1], [x, y])"),
@@ -206,6 +209,10 @@ const EXAMPLES: [(&str, &str); 56] = [
     (
         "tetration in colours (PNG)",
         "save_png(\"tetration.png\", complexplot(sqrt(2)^^z, z, -4 - 2i, 4 + 2i), width = 160)",
+    ),
+    (
+        "pentation and zeration",
+        "2^^^3\ne^^^0.5\n2^^^x = 5\niterate(2^^x, x, 1/2)\n2∘3\nlzer(3, 3, 2)\nlzer(x, y, b)",
     ),
     (
         "half iterate",
@@ -491,12 +498,14 @@ fn label(name: &str) -> String {
         Some((number, _)) => (number, ", imaginary part"),
         None => (name, ""),
     };
-    let symbol = match number {
-        "base" => "b",
-        "height" => "h",
-        _ => "z",
+    let named = match number {
+        "base" => "base b",
+        "height" => "height h",
+        "x" => "first operand x",
+        "y" => "second operand y",
+        _ => "value z",
     };
-    format!("{number} {symbol}{part}")
+    format!("{named}{part}")
 }
 
 /// The seconds as the script of the page prints the number of the API.
@@ -972,6 +981,11 @@ pub fn rendered_both(
         ("func.tet", checked(form.func == Func::Tet)),
         ("func.ate", checked(form.func == Func::Slog)),
         ("func.ssrt", checked(form.func == Func::Sroot)),
+        ("func.pen", checked(form.func == Func::Pen)),
+        ("func.plog", checked(form.func == Func::Plog)),
+        ("func.proot", checked(form.func == Func::Proot)),
+        ("func.lzer", checked(form.func == Func::Lzer)),
+        ("func.lzinv", checked(form.func == Func::Lzinv)),
         ("numbers.2", checked(!form.four)),
         ("numbers.4", checked(form.four)),
         ("arguments", rows),
@@ -1129,6 +1143,11 @@ mod tests {
                 "arguments",
                 "counted",
                 "func.ate",
+                "func.lzer",
+                "func.lzinv",
+                "func.pen",
+                "func.plog",
+                "func.proot",
                 "func.ssrt",
                 "func.tet",
                 "jobs",

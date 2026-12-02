@@ -16,7 +16,10 @@ if [ "$1" = --help ]; then echo 'Usage: tet (a script for the tests)'; exit 0; f
 echo "$*" >> "$0.calls"
 [ "$SILENT" = 1 ] && [ "$1" = -q ] || { echo 'not called as expected' >&2; exit 3; }
 shift
-case "$1" in --slog | --ate | --sroot | --ssrt) mode=$1; shift ;; *) mode=tet ;; esac
+case "$1" in
+    --slog | --ate | --sroot | --ssrt | --pen | --plog | --proot | --lzer | --lzinv) mode=$1; shift ;;
+    *) mode=tet ;;
+esac
 prec=$1; shift
 case "$1" in
     slow) echo $$ > "$0.pid"; exec sleep 30 ;;
@@ -672,7 +675,7 @@ fn refusals_are_kept_and_failures_are_not() {
         (text.status, text.body.as_str()),
         (
             400,
-            "error: func is tet, ate, slog, sroot or ssrt, not \"exp\"\n"
+            "error: func is tet, ate, slog, sroot, ssrt, pen, plog, proot, lzer or lzinv, not \"exp\"\n"
         )
     );
     assert_eq!(server.calls().len(), 7);
@@ -1242,6 +1245,139 @@ fn the_page_is_a_form_that_works_without_a_script() {
 }
 
 #[test]
+fn pentation_and_logarithmic_zeration_are_functions_of_the_api_and_of_the_form() {
+    let server = Server::start(&[]);
+    for (target, printed) in [
+        ("/?func=pen&base=e&height=0.5", "--pen|20|e 0.5"),
+        (
+            "/?func=plog&prec=30&value=65536&base=2",
+            "--plog|30|2 65536",
+        ),
+        ("/?func=proot&value=4&height=2", "--proot|20|4 2"),
+        (
+            "/?func=pen&base_re=2&base_im=1&height_re=0.5&height_im=-1",
+            "--pen|20|2 1 0.5 -1",
+        ),
+        ("/?func=lzer&x=2&y=3&base=e", "--lzer|20|2 3 e"),
+        ("/?func=lzinv&base=2%2Bi&y=3&x=4", "--lzinv|20|4 3 2+i"),
+        (
+            "/?func=lzer&x_re=1&x_im=2&y_re=3&y_im=-1&base_re=2&base_im=1",
+            "--lzer|20|1 2 3 -1 2 1",
+        ),
+    ] {
+        let reply = server.get(&format!("{target}&format=text"));
+        assert_eq!(
+            (reply.status, reply.body.as_str()),
+            (200, format!("{printed}\nserial\n").as_str()),
+            "{target}"
+        );
+    }
+    assert_eq!(
+        server.calls(),
+        [
+            "-q --pen 20 e 0.5",
+            "-q --plog 30 2 65536",
+            "-q --proot 20 4 2",
+            "-q --pen 20 2 1 0.5 -1",
+            "-q --lzer 20 2 3 e",
+            "-q --lzinv 20 4 3 2+i",
+            "-q --lzer 20 1 2 3 -1 2 1"
+        ]
+    );
+    let json = server.get("/?func=lzer&x=2&y=3&base=e");
+    assert_eq!(json.header("X-Cache"), Some("HIT"));
+    assert!(
+        json.body.starts_with(
+            "{\"func\":\"lzer\",\"prec\":20,\"x\":\"2\",\"y\":\"3\",\"base\":\"e\",\
+             \"result\":\"value\",\"re\":\"--lzer|20|2 3 e\","
+        ),
+        "{}",
+        json.body
+    );
+    assert!(json
+        .body
+        .ends_with(",\"cached\":true,\"command\":\"tet --lzer 20 2 3 e\"}\n"));
+    for (target, message) in [
+        (
+            "/?func=lzer&x=2&y=3",
+            "func=lzer takes x, y and base, or x_re, x_im, y_re, y_im, base_re and base_im",
+        ),
+        (
+            "/?func=pen&base=2&value=3",
+            "unknown parameter \\\"value\\\": func=pen takes base and height, or",
+        ),
+        ("/?func=lzer&x=2&y=--lzinv&base=2", "y is not a number"),
+    ] {
+        let reply = server.get(target);
+        assert_eq!(reply.status, 400, "{target}");
+        assert!(reply.body.contains(message), "{target}: {}", reply.body);
+    }
+    assert_eq!(server.calls().len(), 7);
+
+    // The form: the page starts every function with its fields, without a script too.
+    let page = server.get("/");
+    for func in [
+        "tet", "ate", "ssrt", "pen", "plog", "proot", "lzer", "lzinv",
+    ] {
+        let radio = format!("<input type=\"radio\" name=\"func\" value=\"{func}\"");
+        assert!(page.body.contains(&radio), "{func}");
+    }
+    assert!(page
+        .body
+        .contains("<b>Logarithmic zeration is not of that family</b>"));
+    assert!(page
+        .body
+        .contains("is simply <i>a</i>&#8728;<i>b</i> = <i>b</i> + 1, with the\n    inverse"));
+    let shown = server.get("/?format=html&func=lzinv&numbers=2&base=7&height=0.5&show=1");
+    for part in [
+        "<input type=\"radio\" name=\"func\" value=\"lzinv\" checked>",
+        "<label for=\"x\">first operand x</label><input type=\"text\" id=\"x\" name=\"x\" value=\"3\" data-key=\"lzinv.x\"",
+        "<label for=\"y\">second operand y</label><input type=\"text\" id=\"y\" name=\"y\" value=\"2\"",
+        "<label for=\"base\">base b</label><input type=\"text\" id=\"base\" name=\"base\" value=\"7\"",
+        "<p id=\"note\" class=\"note\">The fields of the form are now those of the chosen",
+    ] {
+        assert!(shown.body.contains(part), "{part}\n{}", shown.body);
+    }
+    assert!(!shown.body.contains("name=\"height\""));
+    let parts = server.get("/?format=html&func=lzer&numbers=4&show=1");
+    for (name, value) in [
+        ("x_re", "2"),
+        ("x_im", "0"),
+        ("y_re", "3"),
+        ("y_im", "0"),
+        ("base_re", "e"),
+        ("base_im", "0"),
+    ] {
+        let field = format!("name=\"{name}\" value=\"{value}\"");
+        assert!(parts.body.contains(&field), "{name}\n{}", parts.body);
+    }
+    assert!(parts
+        .body
+        .contains("<label for=\"y_im\">second operand y, imaginary part</label>"));
+    assert_eq!(server.calls().len(), 7);
+    let result = server.get("/?format=html&prec=20&func=lzer&numbers=2&x=2&y=3&base=e");
+    for part in [
+        "<h2 id=\"result-title\">Result: the value</h2>",
+        "<dd id=\"re\">--lzer|20|2 3 e</dd>",
+        ", returned from the cache</span>",
+        "command: <code id=\"command\">tet --lzer 20 2 3 e</code><br>",
+        "API: <a id=\"api\" href=\"/?prec=20&amp;func=lzer&amp;x=2&amp;y=3&amp;base=e\">",
+    ] {
+        assert!(result.body.contains(part), "{part}\n{}", result.body);
+    }
+    let pen = server.get("/?format=html&prec=9&func=proot&numbers=2&value=27&height=2");
+    for part in [
+        "<input type=\"radio\" name=\"func\" value=\"proot\" checked>",
+        "<h2 id=\"result-title\">Result: the base</h2>",
+        "<dd id=\"re\">--proot|9|27 2</dd>",
+        "command: <code id=\"command\">tet --proot 9 27 2</code><br>",
+    ] {
+        assert!(pen.body.contains(part), "{part}\n{}", pen.body);
+    }
+    assert_eq!(server.calls().len(), 8);
+}
+
+#[test]
 fn the_page_of_a_calculation_that_still_runs_asks_again() {
     let server = Server::start(&[("TET_WEB_WAIT", "1")]);
     let target = "/?format=html&prec=20&func=tet&numbers=2&base=longer&height=7";
@@ -1337,7 +1473,7 @@ fn the_log_tells_what_was_asked_and_what_was_returned() {
     server.get("/?func=exp");
     let line = server.logged(" -> 400 ");
     assert!(
-        line.ends_with("s rejected: func is tet, ate, slog, sroot or ssrt, not \"exp\""),
+        line.ends_with("s rejected: func is tet, ate, slog, sroot, ssrt, pen, plog, proot, lzer or lzinv, not \"exp\""),
         "{line}"
     );
     // Another request has its line without more.
@@ -2254,7 +2390,7 @@ fn the_journal_has_what_the_senders_said_of_themselves() {
             "-",
             "-",
             "rejected",
-            "func is tet, ate, slog, sroot or ssrt, not \"exp\"",
+            "func is tet, ate, slog, sroot, ssrt, pen, plog, proot, lzer or lzinv, not \"exp\"",
         ]
     );
     // What says it is a browser and sends none of the headers of one.

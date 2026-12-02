@@ -1466,6 +1466,45 @@ pub fn complex(text: &str, prec: u64) -> Result<Complex, String> {
     Ok(Complex::with_val_64(prec, evaluated(text, prec)?))
 }
 
+/// A number of a run as a node: a decimal number, a named constant or a
+/// constant expression.
+fn input(text: &str) -> Result<Node, String> {
+    if decimal(text) {
+        return Ok(Node::Number(text.trim().to_string()));
+    }
+    if let Some((negative, named)) = signed_name(text) {
+        let node = Node::Constant(named);
+        return Ok(match negative {
+            true => Node::Negate(Box::new(node)),
+            false => node,
+        });
+    }
+    parse(text).map_err(|reason| format!("invalid number {text:?}: {reason}"))
+}
+
+/// The function `name` of the table at the numbers of a run, to `prec`
+/// bits: each number is one complex input, or its real and its imaginary
+/// part. The call is one expression and is evaluated as any other, so the
+/// digits that cancel in it are measured and added.
+pub fn applied(name: &str, numbers: &[&[&str]], prec: u64) -> Result<Complex, String> {
+    let mut arguments = Vec::with_capacity(numbers.len());
+    for texts in numbers {
+        arguments.push(match texts {
+            [whole] => input(whole)?,
+            [re, im] => {
+                // Each of the two is real: a complex one is refused.
+                real(re, prec)?;
+                real(im, prec)?;
+                let turned = Node::Binary('*', Box::new(input(im)?), Box::new(Node::Imaginary));
+                Node::Binary('+', Box::new(input(re)?), Box::new(turned))
+            }
+            _ => return Err("a number is one input, or a real and an imaginary part".into()),
+        });
+    }
+    let value = Node::Call(function(name), arguments).settled(prec)?;
+    Ok(Complex::with_val_64(prec, value))
+}
+
 /// The precision at which the inputs of a run are read: `prec`, or more for
 /// an expression with a number of more digits written in it, and for one so
 /// large that `prec` bits would make a whole number of a value that is

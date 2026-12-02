@@ -1,7 +1,8 @@
 # The web page and HTTP API of `tet`
 
 `tet-web` is a small server that puts a page and an HTTP API in front of the
-`tet` binary. A request names a function, a precision and two numbers; the
+`tet` binary. A request names a function, a precision and two numbers
+(three for a logarithmic zeration); the
 server runs `tet` with them and returns what it printed. The numerical crate
 is not linked and not changed: every computation is one `tet` process.
 
@@ -53,6 +54,36 @@ $ curl 'https://hyp4.duckdns.org/?func=slog&base=e&value=10&format=text'
 $ curl 'https://hyp4.duckdns.org/?func=sroot&value=10+i&height=2&format=text'
 2.5090560476756793287
 5.1911352949733962782e-2
+```
+
+Pentation `b^^^h` with its two inverses, and the logarithmic zeration
+`log_b(b^x + b^y)` with its inverse `log_b(b^x - b^y)`, which take three
+numbers:
+
+```console
+$ curl 'https://hyp4.duckdns.org/?prec=30&func=pen&base=e&height=0.5&format=text'
+1.63232474043606311847619515530
+0
+$ curl 'https://hyp4.duckdns.org/?func=plog&base=2&value=65536&format=text'
+3.0000000000000000000
+0
+$ curl 'https://hyp4.duckdns.org/?func=proot&value=27&height=2&format=text'
+2.4266571960836675835
+0
+$ curl 'https://hyp4.duckdns.org/?func=lzer&x=2&y=3&base=e'
+{"func":"lzer","prec":20,"x":"2","y":"3","base":"e","result":"value","re":"3.3132616875182228340","im":"0","seconds":0.003,"cached":false,"command":"tet --lzer 20 2 3 e"}
+$ curl 'https://hyp4.duckdns.org/?func=lzer&x=3&y=3&base=2&format=text'
+4.0000000000000000000
+0
+$ curl 'https://hyp4.duckdns.org/?func=lzinv&x=4&y=3&base=2&format=text'
+3.0000000000000000000
+0
+$ curl 'https://hyp4.duckdns.org/?func=lzer&x=1+2i&y=3-i&base=2+i&format=text'
+3.0315466347330823953
+-9.5685421095118063296e-1
+$ curl 'https://hyp4.duckdns.org/?prec=25&func=lzer&x_re=1&x_im=2&y_re=3&y_im=-1&base_re=2&base_im=1&format=text'
+3.031546634733082395349994
+-9.568542109511806329556080e-1
 ```
 
 Complex numbers, the four real parts of two numbers, expressions with
@@ -123,8 +154,16 @@ $ curl -sL 'http://hyp4.duckdns.org/?func=tet&base=2&height=3&format=text'
 ## The page
 
 `https://hyp4.duckdns.org/` is a form: the precision (20 digits unless
-changed), the function (`tet`, `ate` or `ssrt`), two complex numbers or four
-real ones, and the button `Calculate`. The result is shown below it with the
+changed), the function, its numbers as complex numbers or as their real and
+imaginary parts, and the button `Calculate`. The functions are `tet`, `ate`
+and `ssrt` (the tetration `b^^h` and its two inverses), `pen`, `plog` and
+`proot` (the pentation `b^^^h` and its two inverses), each with two
+numbers, and `lzer` and `lzinv`, the logarithmic zeration
+`log_b(b^x + b^y)` and its inverse `log_b(b^x - b^y)`, with three: the two
+operands and the base, which starts as `e`. A note under the choices says
+that the logarithmic zeration is not of the family of addition,
+multiplication, powers, tetration and pentation, whose zeration is
+`a∘b = b + 1` with the inverse `c - 1`. The result is shown below the form with the
 `tet` command that computed it and the address of the same request to the
 API. Below the form are links to this documentation, to the thread about
 the page on the Tetration Forum
@@ -159,7 +198,7 @@ Result: the height
 
 Without JavaScript:
 
-* The fields of the two numbers follow the choices of the function and of
+* The fields of the numbers follow the choices of the function and of
   the kind of arguments when the form is sent. The button `Show the fields
   of this choice` does only that; `Calculate` after another choice shows the
   new fields first, with what was typed kept where the names stay.
@@ -184,12 +223,13 @@ result.
 
 | Parameter | Meaning |
 |---|---|
-| `func` | `tet`: the value `b^^h`; `ate` or `slog`: the height `h` with `b^^h = z`; `ssrt` or `sroot`: the base `b` with `b^^h = z` |
+| `func` | `tet`: the value `b^^h`; `ate` or `slog`: the height `h` with `b^^h = z`; `ssrt` or `sroot`: the base `b` with `b^^h = z`; `pen`: the value `b^^^h`; `plog`: the height `h` with `b^^^h = z`; `proot`: the base `b` with `b^^^h = z`; `lzer`: the value `log_b(b^x + b^y)`; `lzinv`: the value `log_b(b^x - b^y)` |
 | `prec` | decimal digits of the result, a whole number from 1 on; 20 when it is left out |
-| `base`, `height` | the two numbers of `tet`, each complex |
-| `base`, `value` | the two numbers of `ate` / `slog` |
-| `value`, `height` | the two numbers of `ssrt` / `sroot` |
-| `base_re`, `base_im`, ... | the four-number form: each of the two numbers as a real and an imaginary part, each of them real |
+| `base`, `height` | the two numbers of `tet` and of `pen`, each complex |
+| `base`, `value` | the two numbers of `ate` / `slog` and of `plog` |
+| `value`, `height` | the two numbers of `ssrt` / `sroot` and of `proot` |
+| `x`, `y`, `base` | the three numbers of `lzer` and of `lzinv`: the two operands and the base, each complex |
+| `base_re`, `base_im`, ... | the form with real numbers: each number as a real and an imaginary part, each of them real (four numbers, six for `lzer` and `lzinv`: `x_re`, `x_im`, `y_re`, `y_im`, `base_re`, `base_im`) |
 | `format` | `json` (the default), `text`, or `html`: the page with the result, as its form asks for it |
 
 Each number is a number or a constant expression of `tet` (README § 3.2):
@@ -198,15 +238,21 @@ Each number is a number or a constant expression of `tet` (README § 3.2):
 `%20`, and `%2B` is a plus sign as well. (With `format=html` the query is
 read as a browser writes a form: there a `+` is a space.)
 
-Pentation and zeration (README § 3.4) have no `func` of their own: they
-are functions of such a number, and `b^^1 = b` shows one.
-`/?func=tet&base=pen(e,0.5)&height=1` is `e^^^0.5`, `base=plog(2,65536)`
-the height 3 and `base=zer(0,41)` the number 42. The modes `--pen`,
-`--plog` and `--proot` of `tet` are flags like the others: as a number
-each of them is refused.
+Pentation and the logarithmic zeration (README § 3.4) are functions of the
+API like the tetration: `func=pen`, `plog`, `proot` run `tet --pen`,
+`--plog`, `--proot`, and `func=lzer`, `lzinv` run `tet --lzer`, `--lzinv`
+with their three numbers. The logarithmic zeration is not of the family of
+addition, multiplication, powers, tetration and pentation: the zeration of
+that family is `a∘b = b + 1` with the inverse `c - 1`, which has no `func`
+(inside a number it is `zer(a, b)` and `zlog(a, c)`: `base=zer(0,41)` is
+the number 42). The base of `lzer` and `lzinv` has to be given; the page
+starts it as `e`, and with the base `2` the zeration of `x` and `x` is
+`x + 1`. The words that `tet` reads as flags (`--pen`, `--lzer`, `-q`, ...)
+are refused as numbers.
 
 `re` and `im` are the two lines of `tet`, as strings so that no digit is
-lost; `result` says what they are (`value`, `height` or `base`); `seconds`
+lost; `result` says what they are (`value`, `height` or `base`; `value` for
+`lzer` and `lzinv`); `seconds`
 is the time `tet` took; `command` is the command line to run by hand. An
 error has `error` and `status` instead of the result; in the text format it
 is one line `error: ...`.
@@ -736,7 +782,8 @@ the proxy: they say what everybody asked for, and from where.
   /log          the requests, one a line: the last 50
   /log?by=F     the requests in groups with their counts. F is one of
                 client, net (an IPv6 address by its first 64 bits), day,
-                hour (of the day, UTC), program, func (tet, ate, ssrt),
+                hour (of the day, UTC), program, func (tet, ate, ssrt,
+                pen, plog, proot, lzer, lzinv),
                 command, agent (the User-Agent), kind, browser (the
                 program that the agent names, without its version), os
                 (the system that it names), referer, origin, language,
@@ -923,7 +970,7 @@ that ran into the limit after its request had stopped waiting:
 $ TET_WEB_LOCAL=127.0.0.1:18080 web/ctl.sh requests last=6 own=0
 # 6 of 17 entries, the last by time, from 2026-11-30T14:48:50Z to 2026-11-30T14:49:12Z
 time                  client                kind      st    took  via      ran  prog  what
-2026-11-30T14:48:55Z  198.51.100.9          tool     400   0.000  -          -  -     GET /?func=exp rejected: func is tet, ate, slog, sroot or ssrt, not "exp"
+2026-11-30T14:48:55Z  198.51.100.9          tool     400   0.000  -          -  -     GET /?func=exp rejected: func is tet, ate, slog, sroot, ssrt, pen, plog, proot, lzer or lzinv, not "exp"
 2026-11-30T14:48:55Z  192.0.2.44            ai       200   0.000  HIT    0.584  tet   tet --ate 20 2 65536 = 4.0000000000000000000 0
 2026-11-30T14:48:55Z  198.51.100.77         maybe    200   0.000  -          -  -     GET /sm/examples
 2026-11-30T14:48:55Z  198.51.100.77         maybe    200   0.005  MISS   0.004  sm    symbolic-math 'N(pi,40)' = 1 line(s), 0 file(s): 3.141592653589793238462643383279502884197
@@ -1376,7 +1423,7 @@ its own machine: these commands run there, or over ssh from a checkout
 # tet-webctl requests by=day                # in groups with their counts: day by day
 # tet-webctl requests by=hour since=7d      # by the hour of the day (UTC)
 # tet-webctl requests by=program            # tet and symbolic-math apart
-# tet-webctl requests by=command top=20     # what is asked for most often; by=func: tet, ate, ssrt
+# tet-webctl requests by=command top=20     # what is asked for most often; by=func: tet, ate, ssrt, pen, lzer ...
 # tet-webctl requests by=kind               # browsers, crawlers, assistants, scripts
 # tet-webctl requests by=browser            # Firefox, Chrome, curl, Googlebot ...; by=os: Windows, Android ...
 # tet-webctl requests by=referer own=0      # the other sites that lead here; by=language: the readers' languages

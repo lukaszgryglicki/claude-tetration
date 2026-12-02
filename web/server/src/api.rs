@@ -8,14 +8,39 @@ pub enum Func {
     Tet,
     Slog,
     Sroot,
+    /// Pentation and its two inverses.
+    Pen,
+    Plog,
+    Proot,
+    /// Logarithmic zeration `log_b(b^x + b^y)` and its inverse
+    /// `log_b(b^x - b^y)`: three numbers.
+    Lzer,
+    Lzinv,
 }
 
 impl Func {
+    /// Every function, in the order of the page.
+    pub const ALL: [Func; 8] = [
+        Func::Tet,
+        Func::Slog,
+        Func::Sroot,
+        Func::Pen,
+        Func::Plog,
+        Func::Proot,
+        Func::Lzer,
+        Func::Lzinv,
+    ];
+
     pub fn named(name: &str) -> Option<Func> {
         match name {
             "tet" => Some(Func::Tet),
             "slog" | "ate" => Some(Func::Slog),
             "sroot" | "ssrt" => Some(Func::Sroot),
+            "pen" => Some(Func::Pen),
+            "plog" => Some(Func::Plog),
+            "proot" => Some(Func::Proot),
+            "lzer" => Some(Func::Lzer),
+            "lzinv" => Some(Func::Lzinv),
             _ => None,
         }
     }
@@ -26,26 +51,52 @@ impl Func {
             Func::Tet => "tet",
             Func::Slog => "ate",
             Func::Sroot => "ssrt",
+            Func::Pen => "pen",
+            Func::Plog => "plog",
+            Func::Proot => "proot",
+            Func::Lzer => "lzer",
+            Func::Lzinv => "lzinv",
         }
     }
 
-    /// The two numbers that the function takes, in the order of the
-    /// command line.
-    pub fn numbers(self) -> [&'static str; 2] {
+    /// The numbers that the function takes, in the order of the command
+    /// line: two, or the three of a logarithmic zeration.
+    pub fn numbers(self) -> &'static [&'static str] {
         match self {
-            Func::Tet => ["base", "height"],
-            Func::Slog => ["base", "value"],
-            Func::Sroot => ["value", "height"],
+            Func::Tet | Func::Pen => &["base", "height"],
+            Func::Slog | Func::Plog => &["base", "value"],
+            Func::Sroot | Func::Proot => &["value", "height"],
+            Func::Lzer | Func::Lzinv => &["x", "y", "base"],
         }
     }
 
     /// The number that it prints.
     pub fn result(self) -> &'static str {
         match self {
-            Func::Tet => "value",
-            Func::Slog => "height",
-            Func::Sroot => "base",
+            Func::Tet | Func::Pen | Func::Lzer | Func::Lzinv => "value",
+            Func::Slog | Func::Plog => "height",
+            Func::Sroot | Func::Proot => "base",
         }
+    }
+
+    /// The names of its numbers as parameters: each number, or the real
+    /// and the imaginary part of each.
+    pub fn parameters(self, parts: bool) -> Vec<String> {
+        let numbers = self.numbers().iter();
+        match parts {
+            false => numbers.map(|number| number.to_string()).collect(),
+            true => numbers
+                .flat_map(|number| [format!("{number}_re"), format!("{number}_im")])
+                .collect(),
+        }
+    }
+}
+
+/// Names as a sentence lists them: `a and b`, `a, b and c`.
+fn enumerated(names: &[String]) -> String {
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
     }
 }
 
@@ -55,12 +106,13 @@ pub enum Format {
     Text,
 }
 
-/// One computation: a function, a precision, and two complex numbers or the
-/// four real parts of two.
+/// One computation: a function, a precision, and its complex numbers or the
+/// real and imaginary parts of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
     pub func: Func,
-    /// The name the request used: `tet`, `ate`, `slog`, `sroot` or `ssrt`.
+    /// The name the request used: `tet`, `ate`, `slog`, `sroot`, `ssrt`,
+    /// `pen`, `plog`, `proot`, `lzer` or `lzinv`.
     pub spelled: String,
     pub prec: u64,
     /// The parameters with their values, in the order of the command line.
@@ -82,9 +134,9 @@ fn rejected(message: impl Into<String>) -> Rejected {
 }
 
 /// The words that `tet` takes for flags wherever they stand.
-const FLAGS: [&str; 12] = [
+const FLAGS: [&str; 14] = [
     "-q", "--quiet", "--silent", "--slog", "--ate", "--sroot", "--ssrt", "--pen", "--plog",
-    "--proot", "--help", "-h",
+    "--proot", "--lzer", "--lzinv", "--help", "-h",
 ];
 
 impl Job {
@@ -105,11 +157,15 @@ impl Job {
                 )))
             }
         };
-        let spelled = get("func")
-            .ok_or_else(|| rejected("func is missing: tet, ate (slog) or ssrt (sroot)"))?;
+        let spelled = get("func").ok_or_else(|| {
+            rejected(
+                "func is missing: tet, ate (slog), ssrt (sroot), pen, plog, proot, lzer or lzinv",
+            )
+        })?;
         let func = Func::named(spelled).ok_or_else(|| {
             rejected(format!(
-                "func is tet, ate, slog, sroot or ssrt, not {spelled:?}"
+                "func is tet, ate, slog, sroot, ssrt, pen, plog, proot, lzer or lzinv, not \
+                 {spelled:?}"
             ))
         })?;
         let prec = match get("prec") {
@@ -126,30 +182,24 @@ impl Job {
                     ))
                 })?,
         };
-        let [first, second] = func.numbers();
-        let two = [first.to_string(), second.to_string()];
-        let four = [
-            format!("{first}_re"),
-            format!("{first}_im"),
-            format!("{second}_re"),
-            format!("{second}_im"),
-        ];
+        let (whole, parts) = (func.parameters(false), func.parameters(true));
         let takes = format!(
-            "func={spelled} takes {first} and {second}, or {}, {}, {} and {}",
-            four[0], four[1], four[2], four[3]
+            "func={spelled} takes {}, or {}",
+            enumerated(&whole),
+            enumerated(&parts)
         );
         for (name, _) in query {
             let known = ["func", "prec", "format"].contains(&name.as_str())
-                || two.contains(name)
-                || four.contains(name);
+                || whole.contains(name)
+                || parts.contains(name);
             if !known {
                 return Err(rejected(format!("unknown parameter {name:?}: {takes}")));
             }
         }
         let given = |names: &[String]| names.iter().filter(|name| get(name).is_some()).count();
-        let names: &[String] = match (given(&two), given(&four)) {
-            (2, 0) => &two,
-            (0, 4) => &four,
+        let names: &[String] = match (given(&whole), given(&parts)) {
+            (all, 0) if all == whole.len() => &whole,
+            (0, all) if all == parts.len() => &parts,
             _ => return Err(rejected(takes)),
         };
         let mut arguments = Vec::new();
@@ -187,6 +237,11 @@ impl Job {
         words.join(" ")
     }
 
+    /// Whether the numbers are given by their real and imaginary parts.
+    pub fn in_parts(&self) -> bool {
+        self.arguments.len() == 2 * self.func.numbers().len()
+    }
+
     /// What identifies the computation: `ate` and `slog` are one function,
     /// and so are `ssrt` and `sroot`. The arguments are kept as written.
     pub fn key(&self) -> String {
@@ -203,22 +258,15 @@ impl Job {
     pub fn of_key(key: &str) -> Option<Job> {
         let mut lines = key.split('\n');
         let name = lines.next()?;
-        let func = [Func::Tet, Func::Slog, Func::Sroot]
+        let func = Func::ALL
             .into_iter()
             .find(|func| format!("{func:?}") == name)?;
         let prec = lines.next()?.parse().ok()?;
         let values: Vec<&str> = lines.collect();
-        let [first, second] = func.numbers();
-        let names = match values.len() {
-            2 => vec![first.to_string(), second.to_string()],
-            4 => vec![
-                format!("{first}_re"),
-                format!("{first}_im"),
-                format!("{second}_re"),
-                format!("{second}_im"),
-            ],
-            _ => return None,
-        };
+        let names = [false, true]
+            .into_iter()
+            .map(|parts| func.parameters(parts))
+            .find(|names| names.len() == values.len())?;
         let arguments = names
             .into_iter()
             .zip(values.iter().map(|value| value.to_string()))
@@ -500,8 +548,9 @@ fn complex(re: &str, im: &str) -> String {
 }
 
 /// A computation as one line for people: the function, the precision and
-/// the numbers of the function in the order base, height, value. Two of
-/// them are as they were asked for, and the third is the result, of a
+/// the numbers of the function in the order base, height, value (for a
+/// logarithmic zeration x, y, base, value). All but one of them are as they
+/// were asked for, and that one is the result, of a
 /// computation that has one. Without a result the line ends with the
 /// reason why there is none or, for a computation that has not ended
 /// (`Err`), with the time that it has been running.
@@ -510,8 +559,8 @@ pub fn listed(job: &Job, found: Result<&Outcome, Duration>) -> String {
         format!("f={}", job.func.title()),
         format!("prec={}", job.prec),
     ];
-    let parts = job.arguments.len() == 4;
-    for number in ["base", "height", "value"] {
+    let parts = job.in_parts();
+    for number in ["x", "y", "base", "height", "value"] {
         if number != job.func.result() {
             for (name, value) in &job.arguments {
                 let whole = name
@@ -652,6 +701,123 @@ mod tests {
     }
 
     #[test]
+    fn pentation_takes_two_numbers_and_logarithmic_zeration_three() {
+        for (pairs, command, result) in [
+            (
+                &[("func", "pen"), ("base", "e"), ("height", "0.5")][..],
+                "tet --pen 20 e 0.5",
+                "value",
+            ),
+            (
+                &[
+                    ("func", "plog"),
+                    ("value", "65536"),
+                    ("base", "2"),
+                    ("prec", "30"),
+                ],
+                "tet --plog 30 2 65536",
+                "height",
+            ),
+            (
+                &[("func", "proot"), ("value", "65536"), ("height", "3")],
+                "tet --proot 20 65536 3",
+                "base",
+            ),
+            (
+                &[
+                    ("func", "pen"),
+                    ("base_re", "2"),
+                    ("base_im", "0"),
+                    ("height_re", "0.5"),
+                    ("height_im", "0.5"),
+                ],
+                "tet --pen 20 2 0 0.5 0.5",
+                "value",
+            ),
+            (
+                &[("func", "lzer"), ("base", "e"), ("x", "2"), ("y", "3")],
+                "tet --lzer 20 2 3 e",
+                "value",
+            ),
+            (
+                &[
+                    ("func", "lzinv"),
+                    ("x", "4"),
+                    ("y", "3"),
+                    ("base", "2+i"),
+                    ("prec", "7"),
+                ],
+                "tet --lzinv 7 4 3 2+i",
+                "value",
+            ),
+            (
+                &[
+                    ("func", "lzer"),
+                    ("base_im", "1"),
+                    ("base_re", "2"),
+                    ("y_im", "-1"),
+                    ("y_re", "3"),
+                    ("x_im", "2"),
+                    ("x_re", "1"),
+                ],
+                "tet --lzer 20 1 2 3 -1 2 1",
+                "value",
+            ),
+        ] {
+            let (job, _) = job(pairs).unwrap_or_else(|error| panic!("{pairs:?}: {error:?}"));
+            assert_eq!(job.command(), command);
+            assert_eq!(job.func.result(), result);
+            assert_eq!(job.argv()[0], "-q");
+            assert_eq!(job.argv()[1..].join(" "), command["tet ".len()..]);
+            // The key of a computation gives its job back, under the name of the page.
+            let again = Job::of_key(&job.key()).unwrap();
+            assert_eq!(again.command(), command);
+            assert_eq!(again.arguments, job.arguments);
+        }
+        let value = Outcome::Value {
+            re: "3.3132616875182228340".into(),
+            im: "0".into(),
+            seconds: 0.001,
+        };
+        let (lzer, _) = job(&[("func", "lzer"), ("x", "2"), ("y", "3"), ("base", "e")]).unwrap();
+        assert_eq!(
+            rendered(&lzer, &value, false, Format::Json),
+            "{\"func\":\"lzer\",\"prec\":20,\"x\":\"2\",\"y\":\"3\",\"base\":\"e\",\
+             \"result\":\"value\",\"re\":\"3.3132616875182228340\",\"im\":\"0\",\
+             \"seconds\":0.001,\"cached\":false,\"command\":\"tet --lzer 20 2 3 e\"}\n"
+        );
+        assert_eq!(
+            listed(&lzer, Ok(&value)),
+            "f=lzer prec=20 x=2 y=3 base=e value=3.3132616875182228340"
+        );
+        let (parts, _) = job(&[
+            ("func", "lzinv"),
+            ("x_re", "4"),
+            ("x_im", "0"),
+            ("y_re", "3"),
+            ("y_im", "0"),
+            ("base_re", "2"),
+            ("base_im", "0"),
+        ])
+        .unwrap();
+        assert!(parts.in_parts() && !lzer.in_parts());
+        assert_eq!(
+            listed(&parts, Err(Duration::from_secs(3))),
+            "f=lzinv prec=20 x_re=4 x_im=0 y_re=3 y_im=0 base_re=2 base_im=0 running=3s"
+        );
+        let (plog, _) = job(&[("func", "plog"), ("base", "2"), ("value", "65536")]).unwrap();
+        let three = Outcome::Value {
+            re: "3.0000000000000000000".into(),
+            im: "0".into(),
+            seconds: 1.0,
+        };
+        assert_eq!(
+            listed(&plog, Ok(&three)),
+            "f=plog prec=20 base=2 height=3.0000000000000000000 value=65536"
+        );
+    }
+
+    #[test]
     fn the_names_of_one_function_share_a_key() {
         let key = |pairs: &[(&str, &str)]| job(pairs).unwrap().0.key();
         let ate = key(&[("func", "ate"), ("base", "2"), ("value", "16")]);
@@ -695,9 +861,48 @@ mod tests {
     fn requests_that_are_not_a_computation_say_why() {
         let takes = "func=tet takes base and height, or base_re, base_im, height_re and height_im";
         for (pairs, message) in [
-            (&[("base", "2")][..], "func is missing: tet, ate (slog) or ssrt (sroot)".to_string()),
-            (&[("func", "exp")], "func is tet, ate, slog, sroot or ssrt, not \"exp\"".to_string()),
-            (&[("func", "TET")], "func is tet, ate, slog, sroot or ssrt, not \"TET\"".to_string()),
+            (
+                &[("base", "2")][..],
+                "func is missing: tet, ate (slog), ssrt (sroot), pen, plog, proot, lzer or lzinv"
+                    .to_string(),
+            ),
+            (
+                &[("func", "exp")],
+                "func is tet, ate, slog, sroot, ssrt, pen, plog, proot, lzer or lzinv, not \"exp\""
+                    .to_string(),
+            ),
+            (
+                &[("func", "TET")],
+                "func is tet, ate, slog, sroot, ssrt, pen, plog, proot, lzer or lzinv, not \"TET\""
+                    .to_string(),
+            ),
+            (
+                &[("func", "zer")],
+                "func is tet, ate, slog, sroot, ssrt, pen, plog, proot, lzer or lzinv, not \"zer\""
+                    .to_string(),
+            ),
+            (
+                &[("func", "plog"), ("base", "2"), ("height", "3")],
+                "unknown parameter \"height\": func=plog takes base and value, or base_re, \
+                 base_im, value_re and value_im"
+                    .to_string(),
+            ),
+            (
+                &[("func", "lzer"), ("x", "2"), ("y", "3")],
+                "func=lzer takes x, y and base, or x_re, x_im, y_re, y_im, base_re and base_im"
+                    .to_string(),
+            ),
+            (
+                &[("func", "lzinv"), ("x", "2"), ("y", "3"), ("base", "e"), ("height", "1")],
+                "unknown parameter \"height\": func=lzinv takes x, y and base, or x_re, x_im, \
+                 y_re, y_im, base_re and base_im"
+                    .to_string(),
+            ),
+            (
+                &[("func", "lzer"), ("x", "2"), ("y", "3"), ("base_re", "2"), ("base_im", "0")],
+                "func=lzer takes x, y and base, or x_re, x_im, y_re, y_im, base_re and base_im"
+                    .to_string(),
+            ),
             (&[("func", "tet")], takes.to_string()),
             (&[("func", "tet"), ("base", "2")], takes.to_string()),
             (
@@ -764,8 +969,8 @@ mod tests {
         }
         // A word that tet reads as a flag, or a control character, is no number.
         for word in [
-            "-q", "--slog", "--ate", "--sroot", "--ssrt", "--pen", "--plog", "--proot", "--help",
-            "-h", "--quiet", "2\n3", "2\x00",
+            "-q", "--slog", "--ate", "--sroot", "--ssrt", "--pen", "--plog", "--proot", "--lzer",
+            "--lzinv", "--help", "-h", "--quiet", "2\n3", "2\x00",
         ] {
             let error = job(&[("func", "tet"), ("base", word), ("height", "3")]).unwrap_err();
             assert_eq!(error.message, format!("base is not a number: {word:?}"));

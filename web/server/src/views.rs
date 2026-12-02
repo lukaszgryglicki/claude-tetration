@@ -876,8 +876,8 @@ fn what(entry: &Entry) -> String {
     format!("{}{came}", entry.command)
 }
 
-/// The function of the calculation of an entry: `tet`, `ate`, `ssrt`, or
-/// the other program.
+/// The function of the calculation of an entry: `tet`, `ate`, `ssrt`,
+/// `pen`, `plog`, `proot`, `lzer`, `lzinv`, or the other program.
 fn function(entry: &Entry) -> &'static str {
     match entry.program {
         Program::None => "-",
@@ -885,6 +885,11 @@ fn function(entry: &Entry) -> &'static str {
         Program::Tet => match entry.command.split(' ').nth(1) {
             Some("--ate" | "--slog") => "ate",
             Some("--ssrt" | "--sroot") => "ssrt",
+            Some("--pen") => "pen",
+            Some("--plog") => "plog",
+            Some("--proot") => "proot",
+            Some("--lzer") => "lzer",
+            Some("--lzinv") => "lzinv",
             _ => "tet",
         },
     }
@@ -2019,7 +2024,8 @@ the proxy: they say what everybody asked for, and from where.
   /log          the requests, one a line: the last 50
   /log?by=F     the requests in groups with their counts. F is one of
                 client, net (an IPv6 address by its first 64 bits), day,
-                hour (of the day, UTC), program, func (tet, ate, ssrt),
+                hour (of the day, UTC), program, func (tet, ate, ssrt,
+                pen, plog, proot, lzer, lzinv),
                 command, agent (the User-Agent), kind, browser (the
                 program that the agent names, without its version), os
                 (the system that it names), referer, origin, language,

@@ -991,3 +991,176 @@ fn t2011_zeration() {
         )
     );
 }
+
+#[test]
+fn t2012_the_modes_of_logarithmic_zeration() {
+    let pair = |re: &str, im: &str| (re.to_string(), im.to_string());
+    // Three complex numbers, or their six parts: mpmath references.
+    for (found, re, im) in [
+        (
+            tetration::lzer_complex_str("30", "2", "3", "e"),
+            "3.31326168751822283404899549497",
+            "0",
+        ),
+        (
+            tetration::lzinv_complex_str("30", "3", "2", "e"),
+            "2.54132485461291810897835635493",
+            "0",
+        ),
+        (
+            tetration::lzer_complex_str("30", "1+2i", "3-i", "2+i"),
+            "3.03154663473308239534999443686",
+            "-9.56854210951180632955608045253e-1",
+        ),
+        (
+            tetration::lzer_str("30", ["1", "2", "3", "-1", "2", "1"]),
+            "3.03154663473308239534999443686",
+            "-9.56854210951180632955608045253e-1",
+        ),
+        (
+            tetration::lzinv_complex_str("30", "3-i", "1+2i", "2+i"),
+            "2.97050709436067755264486485648",
+            "-1.04484208077581707107428357246",
+        ),
+        (
+            tetration::lzinv_str("30", ["3", "-1", "1", "2", "2", "1"]),
+            "2.97050709436067755264486485648",
+            "-1.04484208077581707107428357246",
+        ),
+        (
+            tetration::lzer_complex_str("30", "0.3", "-1.7", "0.25"),
+            "-1.74373142062516970412703300541",
+            "0",
+        ),
+        (
+            tetration::lzinv_complex_str("30", "pi", "e", "10"),
+            "2.93587008349980681956366832058",
+            "0",
+        ),
+        // A larger power taken away: the logarithm of a negative number.
+        (
+            tetration::lzinv_complex_str("20", "3", "4", "2"),
+            "3.0000000000000000000",
+            "4.5323601418271938096",
+        ),
+        // The base 2 makes x + 1 of x and x, sqrt(2) x + 2, 1/2 x - 1.
+        (
+            tetration::lzer_complex_str("20", "3", "3", "2"),
+            "4.0000000000000000000",
+            "0",
+        ),
+        (
+            tetration::lzer_complex_str("20", "3", "3", "sqrt(2)"),
+            "5.0000000000000000000",
+            "0",
+        ),
+        (
+            tetration::lzer_complex_str("20", "3", "3", "1/2"),
+            "2.0000000000000000000",
+            "0",
+        ),
+        (
+            tetration::lzinv_complex_str("20", "4", "3", "2"),
+            "3.0000000000000000000",
+            "0",
+        ),
+        // The inverse gives the operand back.
+        (
+            tetration::lzinv_complex_str("25", "lzer(2+i, 3-2i, 1.5+i)", "3-2i", "1.5+i"),
+            "2.000000000000000000000000",
+            "1.000000000000000000000000",
+        ),
+    ] {
+        assert_eq!(found.unwrap(), pair(re, im));
+    }
+    // The mode and the function of the expressions are one computation.
+    assert_eq!(
+        tetration::lzer_complex_str("40", "2", "pi", "e+i").unwrap(),
+        tetration::tetrate_complex_str("40", "lzer(2, pi, e+i)", "1").unwrap()
+    );
+    for (found, reason) in [
+        (
+            tetration::lzer_complex_str("20", "1", "2", "1"),
+            "lzer: takes a base other than 0 and 1",
+        ),
+        (
+            tetration::lzinv_complex_str("20", "1", "2", "0"),
+            "lzinv: takes a base other than 0 and 1",
+        ),
+        (
+            tetration::lzinv_complex_str("20", "3", "3", "2"),
+            "lzinv: b^x = b^y",
+        ),
+        (
+            tetration::lzer_complex_str("20", "0", "i*pi", "e"),
+            "the value cancels below every precision tried",
+        ),
+        (
+            tetration::lzer_complex_str("0", "1", "2", "3"),
+            "precision must be positive",
+        ),
+        (
+            tetration::lzer_complex_str("x", "1", "2", "3"),
+            "invalid precision",
+        ),
+        (
+            tetration::lzer_complex_str("20", "1", "y", "3"),
+            "invalid number \"y\": unknown name y",
+        ),
+        (
+            tetration::lzer_complex_str("20", "1", "2", "3+"),
+            "invalid number \"3+\": the expression ends early",
+        ),
+        (
+            tetration::lzer_str("20", ["1+i", "0", "2", "0", "3", "0"]),
+            "invalid number \"1+i\": it is not real",
+        ),
+    ] {
+        let error = found.unwrap_err();
+        assert!(error.starts_with(reason), "{error}");
+    }
+
+    // The program: the flags anywhere, three numbers or six.
+    let ok = |arguments: &[&str]| {
+        let out = tet(arguments);
+        assert!(out.status.success(), "{arguments:?}: {out:?}");
+        printed(&out)
+    };
+    let sum = pair("3.31326168751822283404899549497", "0");
+    assert_eq!(ok(&["-q", "--lzer", "30", "2", "3", "e"]), sum);
+    assert_eq!(ok(&["30", "2", "--lzer", "3", "e", "--quiet"]), sum);
+    assert_eq!(ok(&["--lzer", "30", "2", "0", "3", "0", "e", "0"]), sum);
+    assert_eq!(
+        ok(&["-q", "--lzinv", "20", "4", "0", "3", "0", "2", "0"]),
+        pair("3.0000000000000000000", "0")
+    );
+    let usage = String::from_utf8(tet(&["--help"]).stdout).unwrap();
+    for arguments in [
+        vec!["--lzer", "20", "1", "2"],
+        vec!["--lzer", "20", "1", "2", "3", "4"],
+        vec!["--lzer", "--lzinv", "20", "1", "2", "3"],
+        vec!["--lzer", "--pen", "20", "1", "2", "3"],
+        vec!["--lzinv", "--slog", "20", "1", "2"],
+        vec!["--lzer"],
+    ] {
+        let out = tet(&arguments);
+        assert_eq!(out.status.code(), Some(2), "{arguments:?}");
+        assert!(out.stdout.is_empty(), "{arguments:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), usage, "{arguments:?}");
+    }
+    for needle in [
+        "--lzer|--lzinv <precision_digits> <x> <y> <base>",
+        "prints log_b(b^x + b^y)",
+        "prints log_b(b^x - b^y)",
+        "NOT of the family",
+    ] {
+        assert!(usage.contains(needle), "--help lacks {needle:?}");
+    }
+    let refused = tet(&["-q", "--lzer", "20", "1", "2", "1"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        "error: lzer: takes a base other than 0 and 1\n"
+    );
+}

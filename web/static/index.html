@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {{refresh}}<title>tet and symbolic-math: complex tetration and computer algebra to any precision</title>
-<meta name="description" content="Arbitrary-precision complex tetration b^^h, its super-logarithm and its super-root; and symbolic-math, a computer algebra system: equations, calculus, matrices, numbers in any base, charts and pictures.">
+<meta name="description" content="Arbitrary-precision complex tetration b^^h, its super-logarithm and its super-root; pentation b^^^h with its two inverses, and logarithmic zeration; and symbolic-math, a computer algebra system: equations, calculus, matrices, numbers in any base, charts and pictures.">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="stylesheet" href="style.css">
 <script src="app.js" defer></script>
@@ -13,7 +13,7 @@
 <main>
 <div class="tools">
 <section class="tool" id="tet">
-<h1>tet <small>complex tetration to any precision</small></h1>
+<h1>tet <small>complex tetration and pentation to any precision</small></h1>
 
 <form id="form" method="get" action="/" novalidate autocomplete="off">
 <input type="hidden" name="format" value="html">
@@ -30,22 +30,40 @@
     <b>ate</b> (slog): the height <i>h</i> with <i>b</i>^^<i>h</i> = <i>z</i></label></div>
   <div class="choice"><label><input type="radio" name="func" value="ssrt"{{func.ssrt}}>
     <b>ssrt</b> (sroot): the base <i>b</i> with <i>b</i>^^<i>h</i> = <i>z</i></label></div>
+  <div class="choice"><label><input type="radio" name="func" value="pen"{{func.pen}}>
+    <b>pen</b>: pentation, the value <i>b</i>^^^<i>h</i></label></div>
+  <div class="choice"><label><input type="radio" name="func" value="plog"{{func.plog}}>
+    <b>plog</b>: the height <i>h</i> with <i>b</i>^^^<i>h</i> = <i>z</i></label></div>
+  <div class="choice"><label><input type="radio" name="func" value="proot"{{func.proot}}>
+    <b>proot</b>: the base <i>b</i> with <i>b</i>^^^<i>h</i> = <i>z</i></label></div>
+  <div class="choice"><label><input type="radio" name="func" value="lzer"{{func.lzer}}>
+    <b>lzer</b>: logarithmic zeration, the value log<sub><i>b</i></sub>(<i>b</i><sup><i>x</i></sup> + <i>b</i><sup><i>y</i></sup>)</label></div>
+  <div class="choice"><label><input type="radio" name="func" value="lzinv"{{func.lzinv}}>
+    <b>lzinv</b>: its inverse, the value log<sub><i>b</i></sub>(<i>b</i><sup><i>x</i></sup> &minus; <i>b</i><sup><i>y</i></sup>)</label></div>
+  <p class="hint" id="family">Addition, multiplication, powers, tetration (<code>^^</code>) and
+    pentation (<code>^^^</code>) are one family: each repeats the one before it. The zeration of that
+    family, the operation before addition, is simply <i>a</i>&#8728;<i>b</i> = <i>b</i> + 1, with the
+    inverse <i>c</i> &minus; 1 (<code>zer</code> and <code>zlog</code> in the expressions).
+    <b>Logarithmic zeration is not of that family</b>: it is another operation, of two operands
+    <i>x</i>, <i>y</i> and a base <i>b</i>, over which addition distributes as multiplication does
+    over addition. Its base starts as <code>e</code>; with the base <code>2</code> the zeration of
+    <i>x</i> and <i>x</i> is <i>x</i> + 1. All three numbers may be complex.</p>
 </fieldset>
 
 <fieldset>
   <legend>Arguments</legend>
   <div class="choice"><label><input type="radio" name="numbers" value="2"{{numbers.2}}>
-    2 complex numbers</label></div>
+    complex numbers</label></div>
   <div class="choice"><label><input type="radio" name="numbers" value="4"{{numbers.4}}>
-    4 real numbers (real and imaginary parts)</label></div>
+    real numbers: the real and the imaginary part of each</label></div>
   <noscript><p class="hint">Without JavaScript the fields below follow the two choices above when the
     form is sent: <button type="submit" name="show" value="1">Show the fields of this choice</button></p></noscript>
   <div id="arguments">
 {{arguments}}  </div>
   <p class="hint">Each argument is a number or a constant expression:
     <code>2</code>, <code>-0.5</code>, <code>1.5+0.5i</code>, <code>pi</code>, <code>e^(1/e)</code>,
-    <code>sqrt(2)</code>, <code>2^^0.5</code>, <code>ate(2, 16)</code>.
-    Of four numbers each must be real. <a href="help">Syntax, constants and functions</a>.</p>
+    <code>sqrt(2)</code>, <code>2^^0.5</code>, <code>ate(2, 16)</code>, <code>2^^^0.5</code>.
+    A real or an imaginary part must be real. <a href="help">Syntax, constants and functions</a>.</p>
 </fieldset>
 
 <button id="calculate" type="submit">Calculate</button>
@@ -65,11 +83,16 @@
     thread about this page on the Tetration Forum, whose members' work <code>tet</code> implements;
     <a href="https://github.com/lukaszgryglicki/tet-line">tet-line</a> and
     <a href="https://github.com/lukaszgryglicki/rust-opengl-complex-drawer">rust-opengl-complex-drawer</a>,
-    two viewers that plot expressions with tetration, along a line and over a rectangle of the complex
-    plane: <code>tet</code> computes every tetration in them.</p>
+    two viewers that plot expressions with tetration and pentation, along a line and over a rectangle
+    of the complex plane: <code>tet</code> computes every tetration and pentation in them.</p>
   <p><b>API</b>: <code>/?prec=20&amp;func=tet&amp;base=2&amp;height=0.5</code>,
     <code>/?func=ate&amp;base=2&amp;value=65536</code>,
-    <code>/?func=ssrt&amp;value=16&amp;height=3</code>, or with four real numbers
+    <code>/?func=ssrt&amp;value=16&amp;height=3</code>,
+    <code>/?func=pen&amp;base=e&amp;height=0.5</code>,
+    <code>/?func=plog&amp;base=2&amp;value=65536</code>,
+    <code>/?func=proot&amp;value=4&amp;height=2</code>,
+    <code>/?func=lzer&amp;x=2&amp;y=3&amp;base=e</code>,
+    <code>/?func=lzinv&amp;x=4&amp;y=3&amp;base=2</code>, or with the real and imaginary parts
     <code>/?func=tet&amp;base_re=1.5&amp;base_im=0.5&amp;height_re=1&amp;height_im=0.7</code>.
     The reply is JSON; <code>&amp;format=text</code> gives the two lines that <code>tet</code> prints.
     In such a URL a <code>+</code> is a plus sign and a space is <code>%20</code>.</p>

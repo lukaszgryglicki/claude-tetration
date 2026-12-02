@@ -6,13 +6,34 @@
 // the result is taken out of the page that the server answers with, and a
 // calculation that takes longer is asked for again until it has ended.
 
-// The two numbers of each function, in the order of the command line.
-const numbers = { tet: ['base', 'height'], ate: ['base', 'value'], ssrt: ['value', 'height'] };
-const symbols = { base: 'b', height: 'h', value: 'z' };
+// The numbers of each function, in the order of the command line: two, or
+// the three of a logarithmic zeration.
+const numbers = {
+  tet: ['base', 'height'],
+  ate: ['base', 'value'],
+  ssrt: ['value', 'height'],
+  pen: ['base', 'height'],
+  plog: ['base', 'value'],
+  proot: ['value', 'height'],
+  lzer: ['x', 'y', 'base'],
+  lzinv: ['x', 'y', 'base'],
+};
+const labels = {
+  base: 'base b',
+  height: 'height h',
+  value: 'value z',
+  x: 'first operand x',
+  y: 'second operand y',
+};
 const examples = {
   tet: { base: '2', height: '0.5' },
   ate: { base: '2', value: '65536' },
   ssrt: { value: '16', height: '3' },
+  pen: { base: '2', height: '0.5' },
+  plog: { base: '2', value: '65536' },
+  proot: { value: '4', height: '2' },
+  lzer: { x: '2', y: '3', base: 'e' },
+  lzinv: { x: '3', y: '2', base: 'e' },
 };
 
 // What was typed, for each function and each kind of arguments, so that
@@ -31,8 +52,8 @@ const checked = (name) => document.querySelector(`input[name="${name}"]:checked`
 const fields = () => Array.from(byId('arguments').querySelectorAll('input'));
 
 function names(func, count) {
-  const [first, second] = numbers[func];
-  return count === '2' ? [first, second] : [`${first}_re`, `${first}_im`, `${second}_re`, `${second}_im`];
+  const whole = numbers[func];
+  return count === '2' ? whole : whole.flatMap((number) => [`${number}_re`, `${number}_im`]);
 }
 
 function initial(func, name) {
@@ -58,7 +79,7 @@ function showArguments() {
     label.htmlFor = name;
     const number = name.replace(/_(re|im)$/, '');
     const part = name.endsWith('_re') ? ', real part' : name.endsWith('_im') ? ', imaginary part' : '';
-    label.textContent = `${number} ${symbols[number]}${part}`;
+    label.textContent = `${labels[number]}${part}`;
     const input = document.createElement('input');
     input.type = 'text';
     input.id = name;

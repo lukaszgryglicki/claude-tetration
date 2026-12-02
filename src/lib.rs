@@ -282,6 +282,69 @@ pub fn proot_complex_str(
     )
 }
 
+/// String API for the logarithmic zeration `log_b(b^x + b^y)` of three
+/// complex numbers: an operation of the expressions (`lzer`), not one of
+/// the family of addition, multiplication, exponentiation and tetration.
+pub fn lzer_complex_str(
+    prec_str: &str,
+    x: &str,
+    y: &str,
+    base: &str,
+) -> Result<(String, String), String> {
+    apply_str(prec_str, "lzer", &[&[x], &[y], &[base]])
+}
+
+/// `lzer_complex_str` with each number as its real and its imaginary part.
+pub fn lzer_str(prec_str: &str, parts: [&str; 6]) -> Result<(String, String), String> {
+    let [x_re, x_im, y_re, y_im, base_re, base_im] = parts;
+    apply_str(
+        prec_str,
+        "lzer",
+        &[&[x_re, x_im], &[y_re, y_im], &[base_re, base_im]],
+    )
+}
+
+/// String API for the inverse of the logarithmic zeration,
+/// `log_b(b^x - b^y)`: the `w` with `lzer(w, y, b) = x`.
+pub fn lzinv_complex_str(
+    prec_str: &str,
+    x: &str,
+    y: &str,
+    base: &str,
+) -> Result<(String, String), String> {
+    apply_str(prec_str, "lzinv", &[&[x], &[y], &[base]])
+}
+
+/// `lzinv_complex_str` with each number as its real and its imaginary part.
+pub fn lzinv_str(prec_str: &str, parts: [&str; 6]) -> Result<(String, String), String> {
+    let [x_re, x_im, y_re, y_im, base_re, base_im] = parts;
+    apply_str(
+        prec_str,
+        "lzinv",
+        &[&[x_re, x_im], &[y_re, y_im], &[base_re, base_im]],
+    )
+}
+
+/// A function of the expressions at the numbers of a run.
+fn apply_str(prec_str: &str, name: &str, numbers: &[&[&str]]) -> Result<(String, String), String> {
+    let digits: u64 = prec_str
+        .parse()
+        .map_err(|_| format!("invalid precision: {:?}", prec_str))?;
+    if digits == 0 {
+        return Err("precision must be positive".into());
+    }
+    let texts = numbers.concat();
+    let prec = cnum::checked_input_precision(digits, &texts)?;
+    let prec = expression::input_precision(&texts, prec)?;
+    let result = expression::applied(name, numbers, prec)?;
+    if !cnum::is_finite(&result) {
+        return Err(format!("{name} returned a non-finite result"));
+    }
+    let output_digits =
+        usize::try_from(digits).map_err(|_| "output precision exceeds addressable memory")?;
+    Ok(cnum::format_complex(&result, output_digits))
+}
+
 fn solve_str(
     prec_str: &str,
     inputs: [Input; 2],

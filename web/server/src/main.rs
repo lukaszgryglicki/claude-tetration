@@ -38,7 +38,7 @@ use http::{Request, Response, Unread};
 use journal::Journal;
 use page::{Answer as Replied, Asked, Form, Shown, Site};
 use run::{Runner, Slots};
-use settings::Shared;
+use settings::{Audience, Shared};
 use sm::Program;
 
 const SCRIPT: &str = include_str!("../../static/app.js");
@@ -97,6 +97,12 @@ Usage: tet-web
                         that end with a . or a :, networks
                         (203.0.113.7,2001:db8:1:,10.0.0.0/8);
                         the views can leave them out
+    TET_WEB_VIEWS       who is shown the views: masked       masked
+                        (everybody, with the addresses of
+                        the clients cut short and without
+                        the numbers of what still runs),
+                        open (everybody, everything) or
+                        local (this machine alone)
 
   A time is a number of seconds, or of minutes, hours or days: 90m, 3h, 2d.
 
@@ -359,12 +365,17 @@ impl Server {
     }
 
     fn compute(&self, job: &Work, ticket: Ticket) {
-        let asked = ticket.running().asked();
+        let running = ticket.running();
+        let asked = running.asked();
+        // (a request to stop it sets this while it runs)
+        let stopped = || running.stopped();
         let outcome = match (self.slots.take(self.settings.now().jobs), job, &self.sm) {
             (None, ..) => Outcome::Busy,
-            (Some(_slot), Work::Tet(job), _) => self.runner.run(job, &self.settings, &self.guard),
+            (Some(_slot), Work::Tet(job), _) => {
+                self.runner.run(job, &self.settings, &self.guard, &stopped)
+            }
             (Some(_slot), Work::Sm(program), Some(sm)) => {
-                sm.run(program, &self.settings, &self.guard)
+                sm.run(program, &self.settings, &self.guard, &stopped)
             }
             (Some(_slot), Work::Sm(_), None) => Outcome::Failed {
                 message: "symbolic-math is not installed on this server".into(),
@@ -414,6 +425,24 @@ impl Server {
         }
     }
 
+    /// Tells the calculation of exactly this work to stop, if it runs.
+    /// How long it had run, and what the log says about the request: a
+    /// calculation is found by its key alone, the function, the precision
+    /// and the numbers as they were written, so that only who knows them
+    /// can stop it.
+    fn stop(&self, work: &Work) -> (Option<Duration>, Option<String>) {
+        let ran = self.cache.stop(&work.key()).map(|asked| asked.elapsed());
+        let command = api::brief(&work.command(), 300);
+        let note = match ran {
+            Some(age) => format!(
+                "STOP {command}: told to stop after {}",
+                api::span(age.as_secs())
+            ),
+            None => format!("STOP {command}: nothing to stop"),
+        };
+        (ran, Some(note))
+    }
+
     /// The reply to a query of the API, and what the log says about it;
     /// nothing, for a request that is not worth a line.
     fn computed(self: &Arc<Self>, query: &str, format_hint: Format) -> (Response, Option<String>) {
@@ -434,11 +463,20 @@ impl Server {
                 })
             }
         };
+        let (stop, query) = match api::stop_asked(query) {
+            Ok(found) => found,
+            Err(rejected) => return refused(rejected),
+        };
         let (job, format) = match Job::parse(&query) {
             Ok(parsed) => parsed,
             Err(rejected) => return refused(rejected),
         };
         let work = Work::Tet(job.clone());
+        if stop {
+            let (ran, note) = self.stop(&work);
+            let body = api::rendered_stop(&job, ran, format);
+            return (reply(200, format, body), note);
+        }
         let (answer, source) = self.asked(&work);
         let body = match &answer {
             Ok(outcome) => api::rendered(&job, outcome, source == Source::Hit, format),
@@ -475,11 +513,20 @@ impl Server {
                 })
             }
         };
+        let (stop, query) = match api::stop_asked(query) {
+            Ok(found) => found,
+            Err(rejected) => return refused(rejected),
+        };
         let (program, format) = match Program::parse(&query) {
             Ok(parsed) => parsed,
             Err(rejected) => return refused(rejected),
         };
         let work = Work::Sm(program.clone());
+        if stop {
+            let (ran, note) = self.stop(&work);
+            let body = sm::rendered_stop(&program, ran, format);
+            return (reply(200, format, body), note);
+        }
         let (answer, source) = self.asked(&work);
         let body = match &answer {
             Ok(outcome) => sm::rendered(&program, outcome, source == Source::Hit, format),
@@ -530,6 +577,15 @@ impl Server {
             Err(rejected) => return refused(&asked, rejected),
         };
         let work = Work::Sm(program.clone());
+        if asked.stop {
+            let (ran, note) = self.stop(&work);
+            let replied = Replied::Stopped {
+                program: &program,
+                ran,
+            };
+            let page = self.page_both(&tet, &Shown::Nothing, &asked, &replied);
+            return (page, note);
+        }
         let (answer, source) = self.asked(&work);
         let replied = match &answer {
             Ok(outcome) => Replied::Outcome {
@@ -670,6 +726,11 @@ impl Server {
             Err(rejected) => return refused(&form, rejected),
         };
         let work = Work::Tet(job.clone());
+        if form.stop {
+            let (ran, note) = self.stop(&work);
+            let shown = Shown::Stopped { job: &job, ran };
+            return (self.page(&form, &shown), note);
+        }
         let (answer, source) = self.asked(&work);
         let shown = match &answer {
             Ok(outcome) => Shown::Outcome {
@@ -700,6 +761,7 @@ impl Server {
             revision: &self.revision,
             examples: self.listed,
             counted: self.counter.counts(),
+            views: now.views != Audience::Machine,
         };
         let body = page::rendered_both(&site, form, shown, asked, replied);
         Response::new(200, "text/html; charset=utf-8", body)
@@ -784,23 +846,51 @@ impl Server {
         )
     }
 
-    /// Every entry of the cache as a line for people.
-    fn cached(&self) -> String {
+    /// Every entry of the cache as a line for people; `masked` for a
+    /// request from elsewhere, which is not shown what a calculation that
+    /// still runs is asked for.
+    fn cached(&self, masked: bool) -> String {
         let mut lines = String::new();
+        if masked {
+            lines.push_str(views::MASKED);
+        }
         for (key, entry) in self.cache.listed() {
             let found = match &entry {
                 Listed::Kept(outcome) => Ok(&**outcome),
                 Listed::Running(asked) => Err(asked.elapsed()),
             };
             let line = match (Job::of_key(&key), Program::of_key(&key)) {
-                (Some(job), _) => api::listed(&job, found),
-                (None, Some(program)) => sm::listed(&program, found),
+                (Some(job), _) => match (masked, found) {
+                    (true, Err(age)) => veiled(&Work::Tet(job), Some(age)),
+                    _ => api::listed(&job, found),
+                },
+                (None, Some(program)) => match (masked, found) {
+                    (true, Err(age)) => veiled(&Work::Sm(program), Some(age)),
+                    _ => sm::listed(&program, found),
+                },
                 (None, None) => continue,
             };
             lines.push_str(&line);
             lines.push('\n');
         }
         lines
+    }
+
+    /// The commands of the calculations that run now, as the log has them.
+    fn running_commands(&self) -> std::collections::HashSet<String> {
+        self.cache
+            .listed()
+            .into_iter()
+            .filter(|(_, entry)| matches!(entry, Listed::Running(_)))
+            .filter_map(
+                |(key, _)| match (Job::of_key(&key), Program::of_key(&key)) {
+                    (Some(job), _) => Some(job.command()),
+                    (None, Some(program)) => Some(program.command()),
+                    (None, None) => None,
+                },
+            )
+            .map(|command| api::brief(&command, 300))
+            .collect()
     }
 
     /// What the journal said about its file goes into the log.
@@ -846,7 +936,9 @@ impl Server {
     /// The calculations that run now: how long each has run, what is left
     /// of its time limit, who asked for it, and what it is. The client is
     /// known when its request has stopped waiting: until then it is asking.
-    fn running(&self) -> String {
+    /// `masked` for a request from elsewhere: the client cut short, and
+    /// the calculation without its numbers.
+    fn running(&self, masked: bool) -> String {
         let now = self.settings.now();
         let mut rows = Vec::new();
         for (key, entry) in self.cache.listed() {
@@ -863,11 +955,19 @@ impl Server {
             let line = line
                 .rsplit_once(" running=")
                 .map_or(line.clone(), |(what, _)| what.to_string());
+            let line = match (masked, Job::of_key(&key), Program::of_key(&key)) {
+                (true, Some(job), _) => veiled(&Work::Tet(job), None),
+                (true, None, Some(program)) => veiled(&Work::Sm(program), None),
+                _ => line,
+            };
             let since = journal::now().saturating_sub(age.as_secs() + 2);
             let client = self
                 .journal
                 .starter(&api::brief(&command, 300), since)
-                .map_or("-".to_string(), |starter| starter.client.to_string());
+                .map_or("-".to_string(), |starter| match masked {
+                    true => views::outward(&starter.client, &now.own),
+                    false => starter.client.to_string(),
+                });
             let left = now.timeout.saturating_sub(age);
             rows.push((
                 api::span(age.as_secs()),
@@ -877,7 +977,8 @@ impl Server {
             ));
         }
         let mut text = format!(
-            "{}, at most {} at a time; each may take {} and is stopped then\n",
+            "{}{}, at most {} at a time; each may take {} and is stopped then\n",
+            if masked { views::MASKED } else { "" },
             match rows.len() {
                 1 => "1 calculation runs".to_string(),
                 count => format!("{count} calculations run"),
@@ -900,19 +1001,19 @@ impl Server {
         text
     }
 
-    /// A view of the journal or of the cache (`views.rs`), for this
-    /// machine alone.
-    fn viewed(&self, path: &str, query: &str) -> Response {
+    /// A view of the journal or of the cache (`views.rs`); `masked` for a
+    /// request from elsewhere that is not to see whole addresses.
+    fn viewed(&self, path: &str, query: &str, masked: bool) -> Response {
         let refused = |reason: String| Response::text(400, format!("error: {reason}\n"));
         let query = match http::parse_query(query) {
             Ok(query) => query,
             Err(reason) => return refused(reason),
         };
         let now = journal::now();
-        let own = self.settings.now().own;
+        let mut own = self.settings.now().own;
         let body = match path {
             "/views" => views::HELP.to_string(),
-            "/running" => self.running(),
+            "/running" => self.running(masked),
             "/cache" => {
                 let options = match views::CacheOptions::parse(&query) {
                     Ok(options) => options,
@@ -946,8 +1047,11 @@ impl Server {
                 };
                 // (the entries as they are now: the requests that arrive
                 // meanwhile do not wait for the view)
-                let entries = self.journal.entries();
-                match path {
+                let mut entries = self.journal.entries();
+                if masked {
+                    (entries, own) = views::public(&entries, &own, &self.running_commands());
+                }
+                let body = match path {
                     "/summary" => {
                         let revision = match self.revision.as_str() {
                             "" => String::new(),
@@ -961,6 +1065,11 @@ impl Server {
                         views::summary(&entries, &options, &own, now, &title)
                     }
                     _ => views::shown(&entries, &options, &own),
+                };
+                // (a table for programs has its rows alone)
+                match masked && !options.tsv {
+                    true => format!("{}{body}", views::MASKED),
+                    false => body,
                 }
             }
         };
@@ -976,6 +1085,10 @@ impl Server {
             return (response, Some(String::new()));
         }
         let query = request.query.as_deref().unwrap_or("");
+        // The views: for this machine, and for the others as the setting says.
+        let audience = self.settings.now().views;
+        let open = direct || audience != Audience::Machine;
+        let masked = !direct && audience == Audience::Masked;
         // The format of the reply to a request that cannot be parsed.
         let hint = if query.split('&').any(|piece| piece == "format=text") {
             Format::Text
@@ -1018,16 +1131,19 @@ impl Server {
             "/healthz" => Response::text(200, "ok\n"),
             "/stats" => reply(200, Format::Json, self.stats()),
             "/status" => Response::text(200, self.status()),
-            // What everybody asked for is shown to this machine alone.
-            "/cache" if direct && query.is_empty() => {
-                Response::text(200, self.cached()).with("Cache-Control", "no-store")
+            // What everybody asked for: for whom the setting says, and
+            // with the addresses cut short where it says so.
+            "/cache" if open && query.is_empty() => {
+                Response::text(200, self.cached(masked)).with("Cache-Control", "no-store")
             }
-            "/cache" | "/log" | "/users" | "/summary" | "/running" | "/views" if direct => {
-                self.viewed(&request.path, query)
+            "/cache" | "/log" | "/users" | "/summary" | "/running" | "/views" if open => {
+                self.viewed(&request.path, query, masked)
             }
             "/robots.txt" => Response::text(
                 200,
-                "User-agent: *\nDisallow: /api\nDisallow: /sm/file/\nDisallow: /sm/output/\nDisallow: /*?\n",
+                "User-agent: *\nDisallow: /api\nDisallow: /sm/file/\nDisallow: /sm/output/\n\
+                 Disallow: /log\nDisallow: /users\nDisallow: /summary\nDisallow: /cache\n\
+                 Disallow: /running\nDisallow: /*?\n",
             ),
             _ => Response::text(404, "there is nothing here; the page is at /\n"),
         };
@@ -1119,6 +1235,23 @@ impl Server {
             api::brief(&target, 300),
             response.status,
         );
+    }
+}
+
+/// A calculation that still runs, as a request from elsewhere is shown it
+/// in a listing: the function and the precision, and how long it has run
+/// where that is given, without its numbers.
+fn veiled(work: &Work, age: Option<Duration>) -> String {
+    let age = age.map_or(String::new(), |age| format!(" running={}s", age.as_secs()));
+    match work {
+        Work::Tet(job) => format!(
+            "f={} prec={}{age} (its numbers are not shown while it runs)",
+            job.func.title(),
+            job.prec
+        ),
+        Work::Sm(_) => {
+            format!("f=symbolic-math{age} (its inputs are not shown while it runs)")
+        }
     }
 }
 

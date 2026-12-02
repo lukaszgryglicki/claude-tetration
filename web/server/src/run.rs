@@ -313,21 +313,35 @@ fn collected(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandl
     })
 }
 
+/// How the wait for a child ended.
+pub(crate) enum Ending {
+    /// The child ended by itself.
+    Exited(std::process::ExitStatus),
+    /// It still ran at its limit, which is this one.
+    Limit(Duration),
+    /// Somebody asked to stop it.
+    Stopped,
+}
+
 /// Waits for the child that was started at `started` while it has run for
 /// less than `limit`, which is asked for again and again: it can change.
-/// `None` when the child still runs at its limit, which is returned too.
+/// So is `stopped`: whether somebody asked to stop the child.
 pub(crate) fn exited(
     child: &mut Child,
     started: Instant,
     limit: impl Fn() -> Duration,
-) -> std::io::Result<(Option<std::process::ExitStatus>, Duration)> {
+    stopped: &dyn Fn() -> bool,
+) -> std::io::Result<Ending> {
     loop {
         if let Some(status) = child.try_wait()? {
-            return Ok((Some(status), limit()));
+            return Ok(Ending::Exited(status));
+        }
+        if stopped() {
+            return Ok(Ending::Stopped);
         }
         let (age, limit) = (started.elapsed(), limit());
         let Some(left) = limit.checked_sub(age).filter(|left| !left.is_zero()) else {
-            return Ok((None, limit));
+            return Ok(Ending::Limit(limit));
         };
         // The longer a child runs, the more rarely it is looked at: its end
         // is seen within a sixty-fourth of its time, a quarter of a second
@@ -346,8 +360,15 @@ pub struct Runner {
 impl Runner {
     /// Runs `tet` for the job and reads what it printed. The settings are
     /// those of the moment: the threads, the memory and the niceness when
-    /// the child starts, the time limit for as long as it runs.
-    pub fn run(&self, job: &Job, settings: &Shared, guard: &Guard) -> Outcome {
+    /// the child starts, the time limit for as long as it runs. `stopped`
+    /// says whether somebody asked to stop the calculation: it ends then.
+    pub fn run(
+        &self,
+        job: &Job,
+        settings: &Shared,
+        guard: &Guard,
+        stopped: &dyn Fn() -> bool,
+    ) -> Outcome {
         let failed = |message: String| Outcome::Failed { message };
         let now = settings.now();
         let mut command = Command::new(&self.tet);
@@ -375,12 +396,18 @@ impl Runner {
             collected(child.stdout.take()),
             collected(child.stderr.take()),
         );
-        let status = match exited(&mut child, started, || settings.now().timeout) {
-            Ok((Some(status), _)) => status,
-            Ok((None, limit)) => {
+        let status = match exited(&mut child, started, || settings.now().timeout, stopped) {
+            Ok(Ending::Exited(status)) => status,
+            Ok(Ending::Limit(limit)) => {
                 stop(&mut child);
                 return Outcome::Timeout {
                     limit: limit.as_secs(),
+                };
+            }
+            Ok(Ending::Stopped) => {
+                stop(&mut child);
+                return Outcome::Stopped {
+                    seconds: started.elapsed().as_secs_f64(),
                 };
             }
             Err(error) => {

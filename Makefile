@@ -54,11 +54,16 @@ static:
 		esac
 
 # `make static install` installs the static executable: the goals of this run tell
-# (MAKECMDGOALS of GNU make, .TARGETS of BSD make).
+# (MAKECMDGOALS of GNU make, .TARGETS of BSD make). The build is a line of its own:
+# GNU make runs a line with $(MAKE) in a dry run too, and must not install then.
 install:
 	@case " $(MAKECMDGOALS) $(.TARGETS) " in \
-		*" static "*) $(MAKE) static && binary="$(CARGO_TARGET_DIR)/$(STATIC_TARGET)/release/tet" ;; \
-		*) $(MAKE) release && binary="$(CARGO_TARGET_DIR)/release/tet" ;; \
+		*" static "*) $(MAKE) static ;; \
+		*) $(MAKE) release ;; \
+	esac
+	@case " $(MAKECMDGOALS) $(.TARGETS) " in \
+		*" static "*) binary="$(CARGO_TARGET_DIR)/$(STATIC_TARGET)/release/tet" ;; \
+		*) binary="$(CARGO_TARGET_DIR)/release/tet" ;; \
 	esac && \
 	install -d "$(DESTDIR)$(BINDIR)" && \
 	install -m 0755 "$$binary" "$(DESTDIR)$(BINDIR)/tet"

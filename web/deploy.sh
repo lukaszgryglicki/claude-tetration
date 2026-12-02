@@ -213,20 +213,48 @@ case "$url" in
         done
         ;;
 esac
-# What everybody asked for, and from where, is for that machine alone: the
-# views of the server are not served to the network ...
+# What everybody asked for, and from where: the views of the server are
+# served to the network as the setting TET_WEB_VIEWS says: with the
+# addresses of the clients cut short (masked, the default), as they are
+# (open), or not at all (local) ...
+shown=
 hidden=
 for view in /cache "/cache?stats=1" /log /users /summary /running /views; do
     code=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "$url$view") || code="curl failed"
-    [ "$code" = 404 ] || hidden="$hidden $view ($code)"
+    case "$code" in
+        200) shown="$shown $view" ;;
+        404) hidden="$hidden $view" ;;
+        *)
+            shown="$shown $view($code)"
+            hidden="$hidden $view($code)"
+            ;;
+    esac
 done
-if [ -z "$hidden" ]; then
-    echo "ok   the views of the server are not served to the network"
-else
-    echo "FAIL the network gets$hidden (expected 404)"
+if [ -z "$shown" ]; then
+    echo "ok   the views of the server are not served to the network (TET_WEB_VIEWS=local)"
+elif [ -n "$hidden" ]; then
+    echo "FAIL the network gets$shown and not$hidden (expected all of the views, or none)"
     failed=yes
+else
+    case "$(curl -sS --max-time 20 "$url/log?last=1" | head -n 1)" in
+        "# as everybody sees it: "*)
+            # (no whole address but that of the machine itself)
+            whole=$(curl -sS --max-time 60 "$url/log?format=tsv&last=all&own=1" |
+                awk -F '\t' 'NR > 1 && $2 !~ /\.0$/ && $2 !~ /::$/ && $2 != "-" &&
+                    $2 != "127.0.0.1" && $2 != "::1" { print $2 }' | sort -u | head -n 3 | tr '\n' ' ')
+            if [ -z "$whole" ]; then
+                echo "ok   the views are served to the network with the addresses cut short (TET_WEB_VIEWS=masked)"
+            else
+                echo "FAIL the network gets whole addresses of clients: $whole"
+                failed=yes
+            fi
+            ;;
+        *)
+            echo "ok   the views are served to the network as they are (TET_WEB_VIEWS=open)"
+            ;;
+    esac
 fi
-# ... and are there on it, with the requests of before in the journal.
+# ... and are whole on it, with the requests of before in the journal.
 overview=$(ssh "$host" "sudo /usr/local/bin/tet-webctl summary" 2>&1 | head -n 2) || true
 case "$overview" in
     "tet-web $revision at "*"the journal has "*" entries, from "*)

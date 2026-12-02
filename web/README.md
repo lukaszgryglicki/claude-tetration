@@ -155,7 +155,7 @@ $ curl -sL 'http://hyp4.duckdns.org/?func=tet&base=2&height=3&format=text'
 
 `https://hyp4.duckdns.org/` is a form: the precision (20 digits unless
 changed), the function, its numbers as complex numbers or as their real and
-imaginary parts, and the button `Calculate`. The functions are `tet`, `ate`
+imaginary parts, and the buttons `Calculate` and `Stop`. The functions are `tet`, `ate`
 and `ssrt` (the tetration `b^^h` and its two inverses), `pen`, `plog` and
 `proot` (the pentation `b^^^h` and its two inverses), each with two
 numbers, and `lzer` and `lzinv`, the logarithmic zeration
@@ -171,6 +171,17 @@ the page on the Tetration Forum
 and to the two viewers that plot with `tet`,
 [tet-line](https://github.com/lukaszgryglicki/tet-line) and
 [rust-opengl-complex-drawer](https://github.com/lukaszgryglicki/rust-opengl-complex-drawer).
+
+`Stop` ends the calculation of exactly what the form says, if it runs: the
+function, the precision and the numbers as they are written
+(`GET /?format=html&...&stop=1`, [Stopping a calculation](#stopping-a-calculation)).
+It calculates nothing and stops nothing else, so who does not know the
+values of a calculation cannot stop it. The page of a calculation that
+takes longer has the link `stop this calculation` for the same. The form
+of `symbolic-math` has the same button, for the run of exactly its inputs
+and options. At its end the page has links to the views of the server: what
+it is asked for, what it keeps and what runs now
+([The journal and its views](#the-journal-and-its-views)).
 
 The page needs no JavaScript. Its form is sent to the server as it is
 (`GET /?format=html&prec=20&func=tet&numbers=2&base=2&height=0.5`), and the
@@ -206,7 +217,9 @@ Without JavaScript:
   calculating`. The page then asks again every five seconds by itself
   (`<meta http-equiv="refresh">`). `lynx` and `links` show a link for that
   at the top instead (`links -html-auto-refresh 1` follows it by itself),
-  and the page has the link `Ask again now`.
+  and the page has the links `Ask again now` and `stop this calculation`.
+* `Stop` is a second button of the form: it sends the fields with `stop=1`,
+  and the server answers with the page that says what was stopped.
 * In the address of such a page a space is a `+` and a plus sign is `%2B`,
   as every browser writes a form.
 
@@ -231,6 +244,7 @@ result.
 | `x`, `y`, `base` | the three numbers of `lzer` and of `lzinv`: the two operands and the base, each complex |
 | `base_re`, `base_im`, ... | the form with real numbers: each number as a real and an imaginary part, each of them real (four numbers, six for `lzer` and `lzinv`: `x_re`, `x_im`, `y_re`, `y_im`, `base_re`, `base_im`) |
 | `format` | `json` (the default), `text`, or `html`: the page with the result, as its form asks for it |
+| `stop` | `1`: nothing is calculated; the calculation of exactly these values is stopped, if it runs ([Stopping a calculation](#stopping-a-calculation)) |
 
 Each number is a number or a constant expression of `tet` (README § 3.2):
 `2`, `1.5+0.5i`, `pi/e`, `e^(1/e)`, `2^^0.5`, `ate(2, 16)`. In the query a
@@ -262,6 +276,7 @@ is one line `error: ...`.
 | 200 | the result |
 | 202 | the calculation is not ready and continues: ask the same again later |
 | 400 | the request is not a computation: a missing or unknown parameter, a precision that is not a whole number from 1 on |
+| 409 | the calculation was stopped while the request waited for it: somebody asked with `stop=1` for exactly its values. The same request again calculates it |
 | 422 | `tet` refused the input or found no answer; `error` is its message |
 | 503 | all slots are busy calculating: try again later |
 | 504 | no result within the time limit of a calculation |
@@ -275,8 +290,10 @@ request started the calculation) or `WAIT` (an earlier one had),
 `Cache-Control: no-store` and `Access-Control-Allow-Origin: *`. The other
 paths: `/help` is the usage text of `tet`, `/stats` the counters and limits
 of the server as JSON, `/status` the same as text, `/healthz` answers `ok`.
-`/cache` lists what the cache holds, for the machine of the server alone
-([The cache](#the-cache)).
+`/cache` lists what the cache holds ([The cache](#the-cache)); `/summary`,
+`/log`, `/users` and `/running` say what the server is asked for and what
+runs now, and `/views` lists their options
+([The journal and its views](#the-journal-and-its-views)).
 
 ## symbolic-math
 
@@ -284,7 +301,7 @@ The right half of the page (below `tet` on a narrow screen) runs
 `symbolic-math`: a field for its inputs, one a line, the number of digits,
 the choice of what a result shows (the exact form and its numeric value, the
 numeric value only, the exact form only) and of the numbers (complex, real
-only, quaternions), and the button `Calculate`. An input is what follows
+only, quaternions), and the buttons `Calculate` and `Stop`. An input is what follows
 `symbolic-math` on its command line: an expression to simplify, an equation
 to solve, a command. The inputs of one run share their definitions. Below
 the form are examples, each a link that runs it, and the result: what the
@@ -325,14 +342,15 @@ $ curl 'https://hyp4.duckdns.org/sm?expr=N(pi)&digits=50&mode=numeric'
 | `mode` | `both` (the default): the exact form and its numeric value; `numeric`; `exact` |
 | `domain` | `complex` (the default), `real` or `quaternion` |
 | `format` | `json` (the default), `text`: the output as the program prints it, or `html`: the page with the result |
+| `stop` | `1`: nothing is run; the run of exactly these inputs and options is stopped, if it runs ([Stopping a calculation](#stopping-a-calculation)) |
 
 The JSON reply has `output`, the text that the program printed, with the
 errors of single inputs among the results where they happened; `ok`, false
 when an input ended with an error (the status is 422 then); `files`, the
 files that the run wrote, each with its `name`, its size in `bytes` and its
 `url`; `id`, the name of the run in those addresses; `seconds`, `cached` and
-`command`. The statuses 202, 400, 500, 503 and 504 mean what they mean for
-`tet`.
+`command`. The statuses 202, 400, 409, 500, 503 and 504 mean what they mean
+for `tet`.
 
 **Pictures and other files.** `save_png("plot.png", plot(sin(x)/x, x, -20, 20), width = 900)`,
 `save_jxl("walk.jxl", walk(pi, 10, 10000))`, `imwrite`, `writematrix` and
@@ -414,6 +432,38 @@ $ curl 'http://127.0.0.1:8080/?prec=130&func=tet&base=2&height=0.75'
 A calculation that the time limit stopped is kept as such, so that the same
 request is answered at once instead of running for hours again; it is
 calculated again once the limit has been raised.
+
+### Stopping a calculation
+
+A calculation that runs is stopped by the same request with `stop=1`, which
+is what the button `Stop` of the page sends. Such a request calculates
+nothing. It stops the calculation of exactly its values, and no other: the
+function, the precision and the numbers as they are written (`0.5` and
+`1/2` are two calculations, and so are `base=2` and `base_re=2&base_im=0`).
+So nobody stops a calculation without knowing exactly what it calculates,
+and the views of the server do not tell the numbers of a calculation while
+it runs ([The journal and its views](#the-journal-and-its-views)). The
+reply has the status 200 and says what happened:
+
+```
+{"func":"tet","prec":1500,"base":"2","height":"0.5","stopped":true,"message":"the calculation of exactly these values had run for 4 s and was told to stop","running_seconds":4.020,"command":"tet 1500 2 0.5"}
+{"func":"tet","prec":1500,"base":"2","height":"1/2","stopped":false,"message":"no calculation of exactly these values is running: nothing was stopped","command":"tet 1500 2 1/2"}
+```
+
+In the text format it is one line, `stopped: ...` or `not running: ...`;
+with `format=html` it is the page with that text. The program ends within
+a quarter of a second, with everything that it started. The requests that
+waited for the calculation get the status 409 (`the calculation was stopped
+on request after 4 s; ask again to calculate it`), and nothing of it is
+kept: the same request without `stop` calculates it again. `/sm` takes
+`stop=1` in the same way, for the run of exactly its inputs and options.
+The log has both:
+
+```
+2026-12-02T09:20:11Z 198.51.100.9 GET /?prec=1500&func=tet&base=2&height=1/2&stop=1 -> 200 0.000s STOP tet 1500 2 1/2: nothing to stop
+2026-12-02T09:20:12Z 198.51.100.9 GET /?prec=1500&func=tet&base=2&height=0.5&stop=1 -> 200 0.000s STOP tet 1500 2 0.5: told to stop after 4 s
+2026-12-02T09:20:12Z - DONE tet 1500 2 0.5 -> 409 4.028s: the calculation was stopped on request after 4 s; ask again to calculate it
+```
 
 ## No calculation outlives its limit
 
@@ -549,12 +599,19 @@ f=tet prec=15 base=0.2+0.4i height=2.5-i value=2.01498533063010-9.63361309384064
 f=tet prec=300 base=2 height=0.51 running=147s
 ```
 
-That is what everybody asked for, so the server shows it only to a request
-that comes from its own machine and that no proxy passed on: a request
-with a header by which a proxy names its client (`X-Forwarded-For` and its
-kin, `Forwarded`, `Via`, `X-Real-IP`) gets the 404 of an address where
-nothing is. Caddy sets such headers on everything that it passes on; a
-proxy that does not must not pass `/cache` on.
+The listing is one of the views of the server, for everybody unless the
+setting `TET_WEB_VIEWS` is `local`
+([The journal and its views](#the-journal-and-its-views)). A request that
+comes from the machine of the server itself, and that no proxy passed on,
+is shown all of it. Every other request, one with a header by which a
+proxy names its client (`X-Forwarded-For` and its kin, `Forwarded`, `Via`,
+`X-Real-IP`; Caddy sets such headers on everything that it passes on), is
+shown a calculation that still runs without its numbers, with which it
+could be stopped:
+
+```
+f=tet prec=300 running=147s (its numbers are not shown while it runs)
+```
 
 With an option the same address shows the kept entries as a table, by how
 they were used: how often each was found (`hits`), how long the program
@@ -566,8 +623,8 @@ last); `top=N` shows so many (50, `all` for all), `program=tet` or `sm`
 only those of one program, `min=SECONDS` only what took at least so long,
 `format=tsv` the fields between tabs. `/cache?stats=1` is the cache in
 numbers: the share of the requests for a calculation that it answered (the
-hit ratio), and what is kept, by program. Both are for the machine alone,
-like the listing; `web/ctl.sh cache` with options asks for them (here of a
+hit ratio), and what is kept, by program. Both are for whom the listing
+is; `web/ctl.sh cache` with options asks for them (here of a
 server run by hand, which [The journal and its views](#the-journal-and-its-views)
 says more about):
 
@@ -651,7 +708,7 @@ variables, read when it starts:
 | `TET_WEB_JOURNAL_MB` | `64` | the size in MiB at which the journal file is turned over; one older file stays |
 | `TET_WEB_CONFIG` | none | the settings file |
 
-The other seven can change while the server runs. They stand in the settings
+The other eight can change while the server runs. They stand in the settings
 file, one `NAME=value` a line (a `#` begins a comment), or in the
 environment; the file is above the environment. The server reads the file
 when it starts and looks at it every two seconds: what a changed file sets
@@ -667,6 +724,7 @@ cannot be read as settings changes nothing, and the log says why.
 | `TET_WEB_MEMORY_MB` | unlimited | address space of one `tet` (Linux, FreeBSD) |
 | `TET_WEB_NICE` | that of the server | niceness of each `tet`, up to 20 |
 | `TET_WEB_OWN` | none | the addresses of the owner of the server, with commas between them: the views can leave the requests of these out. Each is a whole address (`203.0.113.7`), a beginning of addresses that ends with a `.` or a `:` (`203.0.113.`, `2001:db8:1:`), or a network (`2001:db8:1:2::/64`) |
+| `TET_WEB_VIEWS` | `masked` | who is shown the views (`/summary`, `/log`, `/users`, `/cache`, `/running`, `/views`). `masked`: everybody, and a request that does not come from the machine itself sees the addresses of the clients cut short and a calculation that still runs without its numbers. `open`: everybody, as the machine itself sees them. `local`: the machine alone ([the views](#the-journal-and-its-views)) |
 
 A time is a number of seconds, or of minutes, hours or days: `90`, `90m`,
 `3h`, `2d`. [freebsd/tet-web.conf](freebsd/tet-web.conf) is the file that a
@@ -710,6 +768,8 @@ page shows such a run with the status of a page, the API with 422):
 
 A number of more than 100 characters is cut to its beginning and its
 length. `DONE` is the end of a calculation that no request waited for.
+`STOP` is a request to stop a calculation
+([Stopping a calculation](#stopping-a-calculation)).
 `SETTINGS` is a change of the settings file. A request that only finds a
 calculation still running, without having waited for it, has no line: a
 page asks like that every five seconds.
@@ -764,16 +824,54 @@ headers, which browsers send and other programs do not:
 | `none` | no `User-Agent` at all |
 | `old` | an entry from a log of before the journal: not known |
 
-**The views** are texts at addresses of the server, for the machine of the
-server alone, like `/cache`: what everybody asked for, and from where, is
-not served through the proxy. On the machine they are `tet-webctl summary`,
-`requests`, `users`, `who`, `running` and `cache`
-([Who asks, and for what](#who-asks-and-for-what)); `GET /views`, or
-`tet-webctl views`, lists them all, with every option:
+**The views** are texts at addresses of the server: what everybody asked
+for, and from where. The page has links to them at its end. Who is shown
+them is the setting `TET_WEB_VIEWS`:
+
+* `masked` (the default): everybody. A request that comes from the machine
+  of the server itself, and that no proxy passed on, is shown everything.
+  Every other request is shown the addresses of the clients cut short: an
+  IPv4 address without its last byte (`203.0.113.0`), an IPv6 address by
+  its first 48 bits (`2001:db8:1::`), each address of the owner as
+  `0.0.0.0`. It is shown a calculation that still runs without its numbers
+  (`tet 1500 ...`, `/?...`), since who knows them can stop it
+  ([Stopping a calculation](#stopping-a-calculation)), and a page of this
+  site that a request came from without its query. Such a view says so in
+  its first line (`format=tsv`, a table for programs, has its rows alone),
+  and its options choose among what is shown: they find nothing more.
+* `open`: everybody, as the machine itself is shown them: whole addresses,
+  and the numbers of what runs, with which anybody can stop it.
+* `local`: the machine of the server alone. A request that a proxy passed
+  on gets the 404 of an address where nothing is.
+
+```console
+$ curl -s 'https://hyp4.duckdns.org/log?calcs=1'
+# as everybody sees it: the addresses of the clients without their last byte (IPv4) or beyond their first 48 bits (IPv6), the owner's as 0.0.0.0, and without the numbers of the calculations that still run
+# 2 entries, the last by time, from 2026-12-02T09:20:08Z to 2026-12-02T09:20:11Z
+time                  client       kind   st   took  via     ran  prog  what
+2026-12-02T09:20:08Z  203.0.113.0  tool  200  0.002  MISS  0.001  tet   tet 20 2 3 = 16.000000000000000000 0
+2026-12-02T09:20:11Z  203.0.113.0  tool  202  3.000  MISS      -  tet   tet 1500 ...: still running after 3 s
+$ curl -s 'https://hyp4.duckdns.org/running'
+# as everybody sees it: [...]
+1 calculation runs, at most 2 at a time; each may take 5 minutes and is stopped then
+   running        left  client       calculation
+       3 s  4 min 56 s  203.0.113.0  f=tet prec=1500 (its numbers are not shown while it runs)
+```
+
+On the machine they are `tet-webctl summary`, `requests`, `users`, `who`,
+`running` and `cache` ([Who asks, and for what](#who-asks-and-for-what)),
+with everything in them; `GET /views`, or `tet-webctl views`, lists them
+all, with every option:
 
 ```
-The views of tet-web. They are shown to this machine alone, never through
-the proxy: they say what everybody asked for, and from where.
+The views of tet-web: what everybody asked for, and from where. Who is
+shown them is the setting TET_WEB_VIEWS. masked (the default): everybody;
+a request that does not come from this machine itself sees the addresses
+of the clients cut short (an IPv4 address without its last byte, an IPv6
+address by its first 48 bits, the owner's as 0.0.0.0), a calculation that
+still runs without its numbers (who knows them can stop it), and a page of
+this site that a request came from without its query. open: everybody, as
+this machine sees them. local: this machine alone, never through the proxy.
 
   /summary      the overview: the last hour, day, week, month; by day; what
                 sent the requests, with which programs and systems; the
@@ -823,8 +921,10 @@ Which entries (every view of the journal):
   status=S          200, 404, or a class: 4xx, 5xx
   via=V             hit (from the cache), miss (calculated for this
                     request), wait (calculated for an earlier one), done
-                    (no request: the end of a calculation), none
-  outcome=O         ok, refused, timeout, busy, failed, running, rejected
+                    (no request: the end of a calculation), stop (a
+                    request to stop a calculation), none
+  outcome=O         ok, refused, timeout, busy, failed, running, rejected,
+                    stopped (somebody asked to stop it)
   min=SECONDS       only the calculations that ran at least so long
   text=WORDS        only entries that have the text: in the address, the
                     request, the command, the result, the agent, the referer
@@ -1047,11 +1147,14 @@ $ TET_WEB_LOCAL=127.0.0.1:18080 web/ctl.sh requests first=3
 error: first is no option of a view: /views lists them
 ```
 
-**From another machine** the views are read over ssh (`web/ctl.sh summary`
-runs `tet-webctl summary` on the machine of the server), or in a browser
-through a tunnel of ssh: a request that comes through the tunnel comes
-from the machine itself. (So whoever may log in on the machine may read
-the views: they are no more secret there than the log is to root.)
+**From another machine** the views are at the address of the site
+(`https://hyp4.duckdns.org/summary`, `/log?by=day&own=0`, ...), as everybody
+is shown them. With everything in them they are read over ssh
+(`web/ctl.sh summary` runs `tet-webctl summary` on the machine of the
+server), or in a browser through a tunnel of ssh: a request that comes
+through the tunnel comes from the machine itself. (So whoever may log in
+on the machine may read them whole: they are no more secret there than the
+log is to root.)
 
 ```console
 $ ssh -N -L 8081:127.0.0.1:8080 lgryglicki@ovh &
@@ -1401,8 +1504,8 @@ The log of the proxy, with what it does about the certificate, is
 ### Who asks, and for what
 
 The server keeps every request with what its sender said of itself
-([The journal and its views](#the-journal-and-its-views)) and shows it to
-its own machine: these commands run there, or over ssh from a checkout
+([The journal and its views](#the-journal-and-its-views)) and shows all of
+it to its own machine: these commands run there, or over ssh from a checkout
 (`web/ctl.sh summary`). Their options are words `name=value`;
 `tet-webctl views` lists them all.
 
@@ -1574,9 +1677,10 @@ installs, restarts the server and checks the site: the page, the API, the
 form, and that plain HTTP only redirects. Without `SITE` the site stays as
 it is, and so do the settings in `/usr/local/etc/tet-web.conf`, the counter
 and the journal. The restart ends the calculations that run and empties
-the cache. The checks of the end are also that the views are not served to
-the network, that `tet-webctl summary` has the journal, and that the guard
-of the calculations runs.
+the cache. The checks of the end are also that the views are served to the
+network as `TET_WEB_VIEWS` says (with the addresses cut short, as they are,
+or not at all), that `tet-webctl summary` has the journal, and that the
+guard of the calculations runs.
 
 ### When something is wrong
 

@@ -28,6 +28,8 @@ pub struct Site<'a> {
     pub examples: (usize, usize),
     /// The requests for calculations and their clients.
     pub counted: crate::counter::Counts,
+    /// Whether the views of the server are shown to the network.
+    pub views: bool,
 }
 
 /// What the form shows: the choice of a function and of the kind of its
@@ -48,6 +50,9 @@ pub struct Form {
     /// How many times the page has asked again for a calculation that
     /// still runs.
     pub again: u64,
+    /// The button `Stop` sent the form: the calculation of these values
+    /// is to stop, not to be made.
+    pub stop: bool,
 }
 
 /// The numbers that the page starts with.
@@ -109,6 +114,7 @@ impl Form {
             again: get("again")
                 .and_then(|count| count.parse().ok())
                 .unwrap_or(0),
+            stop: get("stop") == Some("1"),
         }
     }
 
@@ -157,6 +163,12 @@ impl Form {
             self.again.saturating_add(1)
         )
     }
+
+    /// The address that stops the calculation of the form: what the
+    /// button `Stop` sends.
+    fn stop_address(&self) -> String {
+        format!("{}&stop=1", self.page_address())
+    }
 }
 
 /// The form of `symbolic-math`: the inputs and the options as they were
@@ -174,6 +186,8 @@ pub struct Asked {
     /// How many times the page has asked again for a run that has not
     /// ended.
     pub again: u64,
+    /// The button `Stop` sent the form.
+    pub stop: bool,
 }
 
 /// The inputs that the page starts with.
@@ -362,6 +376,7 @@ impl Asked {
             again: get("again")
                 .and_then(|count| count.parse().ok())
                 .unwrap_or(0),
+            stop: get("stop") == Some("1"),
         }
     }
 
@@ -407,6 +422,10 @@ impl Asked {
             self.again.saturating_add(1)
         )
     }
+
+    fn stop_address(&self) -> String {
+        format!("{}&stop=1", self.page_address())
+    }
 }
 
 /// What the page shows below the form of `symbolic-math`.
@@ -424,6 +443,12 @@ pub enum Answer<'a> {
     Running {
         program: &'a Program,
         pending: &'a Pending,
+    },
+    /// The form asked to stop the run of its inputs: how long that had
+    /// run, if it did.
+    Stopped {
+        program: &'a Program,
+        ran: Option<std::time::Duration>,
     },
     /// The form did not ask for a run: the reason and the status that the
     /// API has for it.
@@ -449,6 +474,12 @@ pub enum Shown<'a> {
     Running {
         job: &'a Job,
         pending: &'a Pending,
+    },
+    /// The form asked to stop the computation of its values: how long
+    /// that had run, if it did.
+    Stopped {
+        job: &'a Job,
+        ran: Option<std::time::Duration>,
     },
     /// The form did not ask for a computation: the reason and the status
     /// that the API has for it.
@@ -506,6 +537,17 @@ fn label(name: &str) -> String {
         _ => "value z",
     };
     format!("{named}{part}")
+}
+
+/// A message as a sentence of the page: with a capital at its beginning.
+fn sentence(message: &str) -> String {
+    let mut letters = message.chars();
+    let first: String = letters
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .collect();
+    format!("{first}{}", letters.as_str())
 }
 
 /// The seconds as the script of the page prints the number of the API.
@@ -624,20 +666,31 @@ fn result(form: &Form, shown: &Shown) -> (String, bool) {
         Shown::Running { job, pending } => {
             running = true;
             title(&mut html, "Still calculating");
-            let message = pending.message();
-            let mut letters = message.chars();
-            let first: String = letters
-                .next()
-                .into_iter()
-                .flat_map(char::to_uppercase)
-                .collect();
             let _ = writeln!(
                 html,
                 "  <p id=\"note\" class=\"note\">{}. This page asks again every {AGAIN} \
                  seconds; in a browser that does not, follow the link.</p>\n  \
-                 <p id=\"again\"><a href=\"{}\">Ask again now</a></p>",
-                escaped(&format!("{first}{}", letters.as_str())),
-                escaped(&form.again_address())
+                 <p id=\"again\"><a href=\"{}\">Ask again now</a> or \
+                 <a id=\"stop-link\" href=\"{}\">stop this calculation</a></p>",
+                escaped(&sentence(&pending.message())),
+                escaped(&form.again_address()),
+                escaped(&form.stop_address())
+            );
+            lines.push(command(job));
+        }
+        Shown::Stopped { job, ran } => {
+            title(
+                &mut html,
+                if ran.is_some() {
+                    "Stopped"
+                } else {
+                    "Nothing to stop"
+                },
+            );
+            let _ = writeln!(
+                html,
+                "  <p id=\"note\" class=\"note\">{}.</p>",
+                escaped(&sentence(&api::stop_message(*ran)))
             );
             lines.push(command(job));
         }
@@ -769,20 +822,31 @@ fn answer(asked: &Asked, answer: &Answer) -> (String, bool) {
         Answer::Running { program, pending } => {
             running = true;
             title(&mut html, "Still calculating");
-            let message = pending.message();
-            let mut letters = message.chars();
-            let first: String = letters
-                .next()
-                .into_iter()
-                .flat_map(char::to_uppercase)
-                .collect();
             let _ = writeln!(
                 html,
                 "  <p id=\"sm-note\" class=\"note\">{}. This page asks again every {AGAIN} \
                  seconds; in a browser that does not, follow the link.</p>\n  \
-                 <p id=\"sm-again\"><a href=\"{}\">Ask again now</a></p>",
-                escaped(&format!("{first}{}", letters.as_str())),
-                escaped(&asked.again_address())
+                 <p id=\"sm-again\"><a href=\"{}\">Ask again now</a> or \
+                 <a id=\"sm-stop-link\" href=\"{}\">stop this calculation</a></p>",
+                escaped(&sentence(&pending.message())),
+                escaped(&asked.again_address()),
+                escaped(&asked.stop_address())
+            );
+            lines.push(command(program));
+        }
+        Answer::Stopped { program, ran } => {
+            title(
+                &mut html,
+                if ran.is_some() {
+                    "Stopped"
+                } else {
+                    "Nothing to stop"
+                },
+            );
+            let _ = writeln!(
+                html,
+                "  <p id=\"sm-note\" class=\"note\">{}.</p>",
+                escaped(&sentence(&api::stop_message(*ran)))
             );
             lines.push(command(program));
         }
@@ -1011,7 +1075,28 @@ pub fn rendered_both(
         ("jobs", site.jobs.to_string()),
         ("revision", revision),
         ("counted", counted(&site.counted)),
+        ("views", views(site.views)),
     ])
+}
+
+/// The paragraph with the links to what the server says about itself:
+/// with its views, where they are shown to the network.
+fn views(shown: bool) -> String {
+    match shown {
+        true => {
+            "  <p><b>What this server is asked for</b>, as plain text:\n    \
+                 <a href=\"summary\">the overview</a>, <a href=\"log\">the last requests</a>,\n    \
+                 <a href=\"users\">the clients</a>, <a href=\"cache\">the kept results</a>,\n    \
+                 <a href=\"running\">what runs now</a>, <a href=\"status\">the state of the \
+                 server</a>,\n    <a href=\"stats\">its numbers as JSON</a>; \
+                 <a href=\"views\">the options of these views</a>.</p>\n"
+        }
+        false => {
+            "  <p><a href=\"status\">The state of the server</a> as plain text, \
+                  <a href=\"stats\">its numbers as JSON</a>.</p>\n"
+        }
+    }
+    .to_string()
 }
 
 #[cfg(test)]
@@ -1025,6 +1110,7 @@ mod tests {
         jobs: 4,
         revision: "abc1234",
         examples: (0, 0),
+        views: true,
         counted: crate::counter::Counts {
             since: 1_794_643_200,
             tet: 1_234,
@@ -1171,6 +1257,7 @@ mod tests {
                 "sm.mode.numeric",
                 "sm.result",
                 "sm.running",
+                "views",
                 "wait",
             ]
         );
@@ -1447,7 +1534,9 @@ mod tests {
              follow the link.</p>\n  \
              <p id=\"again\"><a \
              href=\"/?format=html&amp;prec=300&amp;func=tet&amp;numbers=2&amp;base=2&amp;height=0.5&amp;\
-             again=1\">Ask again now</a></p>\n  <p class=\"hint\">\n    \
+             again=1\">Ask again now</a> or <a id=\"stop-link\" \
+             href=\"/?format=html&amp;prec=300&amp;func=tet&amp;numbers=2&amp;base=2&amp;height=0.5&amp;\
+             stop=1\">stop this calculation</a></p>\n  <p class=\"hint\">\n    \
              command: <code id=\"command\">tet 300 2 0.5</code><br>\n    API: <a id=\"api\"",
         ] {
             assert!(page.contains(part), "{part}\n{page}");
@@ -1468,6 +1557,111 @@ mod tests {
         assert_eq!(page.matches("&amp;height=0.5&amp;again=8\"").count(), 2);
         assert!(!page.contains("again=7") && !page.contains("again=1"));
         assert_eq!(asked.page_address(), form.page_address());
+    }
+
+    #[test]
+    fn the_button_stop_asks_to_stop_the_calculation_of_the_form() {
+        // The form has the button beside `Calculate`, in both parts, and
+        // says what it stops.
+        let start = rendered(&SITE, &Form::from_query(&[]), &Shown::Nothing);
+        for part in [
+            "<button id=\"calculate\" type=\"submit\">Calculate</button>\n\
+             <button id=\"stop\" type=\"submit\" name=\"stop\" value=\"1\">Stop</button>",
+            "<button id=\"sm-calculate\" type=\"submit\">Calculate</button>\n\
+             <button id=\"sm-stop\" type=\"submit\" name=\"stop\" value=\"1\">Stop</button>",
+            "<b>Stop</b> ends the calculation of exactly what the form says, if it runs",
+            "Who does not know them cannot stop\n  it.",
+        ] {
+            assert!(start.contains(part), "{part}\n{start}");
+        }
+        // What the button sends is the form and `stop=1`: no fields of the API.
+        let sent = query(&[
+            ("format", "html"),
+            ("prec", "300"),
+            ("func", "tet"),
+            ("numbers", "2"),
+            ("base", "2"),
+            ("height", "0.5"),
+            ("stop", "1"),
+        ]);
+        let form = Form::from_query(&sent);
+        assert!(form.stop && form.complete);
+        assert!(!Form::from_query(&sent[..6]).stop);
+        assert_eq!(
+            form.api_query(),
+            query(&[
+                ("prec", "300"),
+                ("func", "tet"),
+                ("base", "2"),
+                ("height", "0.5")
+            ])
+        );
+        assert_eq!(
+            form.stop_address(),
+            format!("{}&stop=1", form.page_address())
+        );
+        let job = job(&form);
+        let section = |ran: Option<Duration>| {
+            let page = rendered(&SITE, &form, &Shown::Stopped { job: &job, ran });
+            assert!(!page.contains("http-equiv") && !page.contains("data-running"));
+            let (_, rest) = page.split_once("<section id=\"result\">\n").unwrap();
+            rest.split_once("</section>").unwrap().0.to_string()
+        };
+        let hint =
+            "<p class=\"hint\">\n    command: <code id=\"command\">tet 300 2 0.5</code><br>\n    \
+                    API: <a id=\"api\" href=\"/?prec=300&amp;func=tet&amp;base=2&amp;height=0.5\">\
+                    /?prec=300&amp;func=tet&amp;base=2&amp;height=0.5</a>\n  </p>\n";
+        assert_eq!(
+            section(Some(Duration::from_secs(95))),
+            format!(
+                "  <h2 id=\"result-title\">Stopped</h2>\n  <p id=\"note\" class=\"note\">The \
+                 calculation of exactly these values had run for 1 min 35 s and was told to \
+                 stop.</p>\n  {hint}"
+            )
+        );
+        assert_eq!(
+            section(None),
+            format!(
+                "  <h2 id=\"result-title\">Nothing to stop</h2>\n  <p id=\"note\" \
+                 class=\"note\">No calculation of exactly these values is running: nothing was \
+                 stopped.</p>\n  {hint}"
+            )
+        );
+        // The same for the other program.
+        let asked = Asked::from_query(&query(&[("expr", "N(pi, 1000000)"), ("stop", "1")]));
+        assert!(asked.stop && asked.complete);
+        let program = Program::parse(&asked.api_query()).unwrap().0;
+        let page = rendered_both(
+            &SITE,
+            &Form::from_query(&[]),
+            &Shown::Nothing,
+            &asked,
+            &Answer::Stopped {
+                program: &program,
+                ran: Some(Duration::from_secs(3)),
+            },
+        );
+        assert!(page.contains(
+            "<h2 id=\"sm-title\">Stopped</h2>\n  <p id=\"sm-note\" class=\"note\">The calculation \
+             of exactly these values had run for 3 s and was told to stop.</p>"
+        ));
+        // A calculation that was stopped says so to the requests that waited for it.
+        let stopped = Outcome::Stopped { seconds: 95.2 };
+        assert_eq!((stopped.status(), stopped.lasting()), (409, false));
+        let page = rendered(
+            &SITE,
+            &form,
+            &Shown::Outcome {
+                job: &job,
+                outcome: &stopped,
+                cached: false,
+            },
+        );
+        assert!(page.contains(
+            "<h2 id=\"result-title\">No result</h2>\n  <p id=\"error\" class=\"error\">the \
+             calculation was stopped on request after 1 min 35 s; ask again to calculate it \
+             (HTTP 409)</p>"
+        ));
     }
 
     #[test]

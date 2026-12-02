@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -56,16 +57,49 @@ class MakefileTests(unittest.TestCase):
             'target="custom-target"',
             self.make("static", "STATIC_TARGET=custom-target"),
         )
-        for target, source in [
-            ("install", "build output/release/tet"),
-            ("install-static", f"build output/{native_target}/release/tet"),
-        ]:
-            with self.subTest(target=target):
-                output = self.make(
-                    target, "CARGO_TARGET_DIR=build output", "DESTDIR=/tmp/stage",
-                )
-                self.assertIn('install -d "/tmp/stage/data/scripts"', output)
-                self.assertIn(f'install -m 0755 "{source}" "/tmp/stage/data/scripts/tet"', output)
+        staged = ("CARGO_TARGET_DIR=build output", "DESTDIR=/tmp/stage")
+        output = self.make("install-static", *staged)
+        self.assertIn('install -d "/tmp/stage/data/scripts"', output)
+        self.assertIn(
+            f'install -m 0755 "build output/{native_target}/release/tet" '
+            '"/tmp/stage/data/scripts/tet"',
+            output,
+        )
+
+    def test_install_follows_the_goals_and_a_dry_run_installs_nothing(self):
+        # `install` chooses by the goals of the run: the static executable in one run
+        # with `static`, the release build otherwise. GNU make runs a recipe line with
+        # $(MAKE) in a dry run as well (and prints a recipe on several lines): the line
+        # that installs must not be such a one.
+        native_target = "$(rustc -vV | sed -n 's/^host: //p')"
+        tools = ["make"] + [tool for tool in ["gmake", "bmake"] if shutil.which(tool)]
+        for tool in tools:
+            for goals, static in [(("install",), False), (("static", "install"), True)]:
+                with self.subTest(tool=tool, goals=goals), \
+                        tempfile.TemporaryDirectory() as stage:
+                    output = self.make(
+                        *goals, "CARGO_TARGET_DIR=build output", f"DESTDIR={stage}", tool=tool,
+                    )
+                    self.assertEqual(os.listdir(stage), [], "the dry run wrote into DESTDIR")
+                    text = " ".join(output.replace("\\\n", " ").split())
+                    recipe = re.search(r'case "[^"]*\binstall\b[^"]*" in \*" static "\*\) binary=.*', text)
+                    self.assertIsNotNone(recipe, text)
+                    recipe = recipe.group()
+                    chosen = recipe.split(" in ", 1)[0]
+                    self.assertEqual(" static " in chosen, static, chosen)
+                    self.assertIn(
+                        f'*" static "*) binary="build output/{native_target}/release/tet" ;; '
+                        '*) binary="build output/release/tet" ;; esac && '
+                        f'install -d "{stage}/data/scripts" && '
+                        f'install -m 0755 "$binary" "{stage}/data/scripts/tet"',
+                        recipe,
+                    )
+                    # What is built first, by a make of its own.
+                    self.assertRegex(
+                        text,
+                        r'in \*" static "\*\) \S*make static ;; \*\) \S*make release ;; esac',
+                    )
+                    self.assertEqual("crt-static" in text, static, text)
 
     def test_static_driver_workaround_is_freebsd_only(self):
         with tempfile.TemporaryDirectory() as directory:

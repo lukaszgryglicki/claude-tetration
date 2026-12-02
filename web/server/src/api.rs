@@ -320,6 +320,9 @@ pub enum Outcome {
     Timeout { limit: u64 },
     /// No free slot: as many computations run as may run at a time.
     Busy,
+    /// Somebody asked to stop the computation, after it had run for so
+    /// many seconds.
+    Stopped { seconds: f64 },
     /// Something that is neither an answer nor a refusal of `tet`.
     Failed { message: String },
     /// What `symbolic-math` printed and the files that it wrote; `clean`
@@ -346,6 +349,7 @@ impl Outcome {
             Outcome::Refused { .. } | Outcome::Output { clean: false, .. } => 422,
             Outcome::Timeout { .. } => 504,
             Outcome::Busy => 503,
+            Outcome::Stopped { .. } => 409,
             Outcome::Failed { .. } => 500,
         }
     }
@@ -374,6 +378,10 @@ impl Outcome {
                 span(*limit)
             )),
             Outcome::Busy => Some("all slots are busy calculating; try again later".into()),
+            Outcome::Stopped { seconds } => Some(format!(
+                "{STOPPED} after {}; ask again to calculate it",
+                span(*seconds as u64)
+            )),
         }
     }
 
@@ -381,6 +389,7 @@ impl Outcome {
         match self {
             Outcome::Value { seconds, .. }
             | Outcome::Refused { seconds, .. }
+            | Outcome::Stopped { seconds }
             | Outcome::Output { seconds, .. } => Some(*seconds),
             _ => None,
         }
@@ -405,6 +414,77 @@ impl Outcome {
             other => format!(": {}", brief(&other.error().unwrap_or_default(), 300)),
         }
     }
+}
+
+/// How the reason of a calculation that was stopped on request begins.
+pub const STOPPED: &str = "the calculation was stopped on request";
+
+/// Takes `stop` out of a query. `stop=1` asks to stop the calculation of
+/// exactly the values of the query, if it runs, instead of making it.
+pub fn stop_asked(query: Vec<(String, String)>) -> Result<(bool, Vec<(String, String)>), Rejected> {
+    let mut stop = false;
+    let mut rest = Vec::with_capacity(query.len());
+    for (name, value) in query {
+        if name != "stop" {
+            rest.push((name, value));
+            continue;
+        }
+        match value.as_str() {
+            "1" => stop = true,
+            "" | "0" => {}
+            other => {
+                return Err(rejected(format!(
+                    "stop is 1, to stop the calculation of exactly these values, not {other:?}"
+                )))
+            }
+        }
+    }
+    Ok((stop, rest))
+}
+
+/// What a request to stop a calculation is told: `ran` is how long the
+/// calculation of exactly its values had run, if there was one.
+pub fn stop_message(ran: Option<Duration>) -> String {
+    match ran {
+        Some(age) => format!(
+            "the calculation of exactly these values had run for {} and was told to stop",
+            span(age.as_secs())
+        ),
+        None => "no calculation of exactly these values is running: nothing was stopped".into(),
+    }
+}
+
+/// The fields that the JSON reply to a request to stop ends with.
+pub fn stop_fields(ran: Option<Duration>) -> Vec<String> {
+    let mut fields = vec![
+        format!("\"stopped\":{}", ran.is_some()),
+        format!("\"message\":{}", json_string(&stop_message(ran))),
+    ];
+    if let Some(age) = ran {
+        fields.push(format!("\"running_seconds\":{:.3}", age.as_secs_f64()));
+    }
+    fields
+}
+
+/// The reply to a request to stop in the text format.
+pub fn stop_text(ran: Option<Duration>) -> String {
+    let word = if ran.is_some() {
+        "stopped"
+    } else {
+        "not running"
+    };
+    format!("{word}: {}\n", stop_message(ran))
+}
+
+/// The body of the reply to a request to stop the calculation of a job.
+pub fn rendered_stop(job: &Job, ran: Option<Duration>, format: Format) -> String {
+    if format == Format::Text {
+        return stop_text(ran);
+    }
+    let mut fields = request_fields(job);
+    fields.extend(stop_fields(ran));
+    fields.push(format!("\"command\":{}", json_string(&job.command())));
+    format!("{{{}}}\n", fields.join(","))
 }
 
 /// What the log says of a run of `symbolic-math` in which an input ended

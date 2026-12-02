@@ -1045,7 +1045,7 @@ fn identical_requests_in_flight_are_one_computation() {
 
 #[test]
 fn the_cache_is_listed_for_this_machine_when_no_proxy_passed_the_request_on() {
-    let server = Server::start(&[]);
+    let server = Server::start(&[("TET_WEB_VIEWS", "local")]);
     let empty = server.get("/cache");
     assert_eq!((empty.status, empty.body.as_str()), (200, ""));
     assert_eq!(
@@ -1378,6 +1378,186 @@ fn pentation_and_logarithmic_zeration_are_functions_of_the_api_and_of_the_form()
 }
 
 #[test]
+fn a_calculation_is_stopped_by_a_request_for_exactly_its_values() {
+    let server = Server::start(&[("TET_WEB_WAIT", "1")]);
+    let target = "/?func=tet&base=slow&height=1";
+    // Nothing runs: nothing is stopped, and nothing is started.
+    let none = server.get(&format!("{target}&stop=1"));
+    assert_eq!(
+        (none.status, none.body.as_str()),
+        (
+            200,
+            "{\"func\":\"tet\",\"prec\":20,\"base\":\"slow\",\"height\":\"1\",\"stopped\":false,\
+             \"message\":\"no calculation of exactly these values is running: nothing was \
+             stopped\",\"command\":\"tet 20 slow 1\"}\n"
+        )
+    );
+    assert!(server.calls().is_empty());
+    assert!(server
+        .logged(" STOP ")
+        .ends_with("s STOP tet 20 slow 1: nothing to stop"));
+    // A calculation of thirty seconds: its request stops waiting after one.
+    let started = Instant::now();
+    let first = server.get(target);
+    assert_eq!((first.status, first.header("X-Cache")), (202, Some("MISS")));
+    let pid = written_pid(&server, "tet.pid");
+    assert!(runs(&pid));
+    // Other values, another precision, another function, another way to
+    // write a number: another calculation, and this one runs on.
+    for other in [
+        "/?func=tet&base=slow&height=2&stop=1",
+        "/?func=tet&base=slow&height=1&prec=21&stop=1",
+        "/?func=tet&base=slow&height=1.0&stop=1",
+        "/?func=pen&base=slow&height=1&stop=1",
+        "/?func=tet&base_re=slow&base_im=0&height_re=1&height_im=0&stop=1",
+    ] {
+        let reply = server.get(other);
+        assert_eq!(reply.status, 200, "{other}");
+        assert!(
+            reply.body.contains("\"stopped\":false"),
+            "{other}: {}",
+            reply.body
+        );
+    }
+    assert!(runs(&pid));
+    assert!(server.get("/stats").body.contains("\"running\":1,"));
+    // What is no request to stop is told so, and stops nothing.
+    let wrong = server.get(&format!("{target}&stop=yes"));
+    assert_eq!(wrong.status, 400);
+    assert!(wrong
+        .body
+        .contains("stop is 1, to stop the calculation of exactly these values, not \\\"yes\\\""));
+    assert!(runs(&pid));
+    // Exactly its values: it is told to stop, and ends within a moment.
+    let stop = server.get(&format!("{target}&format=text&stop=1"));
+    assert_eq!(stop.status, 200);
+    assert!(
+        stop.body
+            .starts_with("stopped: the calculation of exactly these values had run for ")
+            && stop.body.ends_with(" and was told to stop\n"),
+        "{}",
+        stop.body
+    );
+    assert!(all_gone(&[&pid]));
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(server
+        .logged(": told to stop after ")
+        .contains(" STOP tet 20 slow 1: told to stop after "));
+    // Nobody waited for it any more: its end is a line of the log.
+    let done = server.logged(" - DONE tet 20 slow 1 -> 409 ");
+    assert!(
+        done.ends_with(
+            ": the calculation was stopped on request after 1 s; ask again to calculate it"
+        ) || done.contains(": the calculation was stopped on request after "),
+        "{done}"
+    );
+    let stats = server.until("/stats", |reply| reply.body.contains("\"running\":0,"));
+    assert!(stats.body.contains("\"entries\":0,"), "{}", stats.body);
+    // A second request to stop finds nothing, and the same request again
+    // calculates anew: what was stopped is not kept.
+    let again = server.get(&format!("{target}&stop=1&format=text"));
+    assert_eq!(
+        again.body,
+        "not running: no calculation of exactly these values is running: nothing was stopped\n"
+    );
+    std::fs::remove_file(server.directory.join("tet.pid")).unwrap();
+    let anew = server.get(target);
+    assert_eq!((anew.status, anew.header("X-Cache")), (202, Some("MISS")));
+    let second = written_pid(&server, "tet.pid");
+    assert_ne!(second, pid);
+
+    // A request that waits for the calculation gets the answer that it was stopped.
+    let waiting = {
+        let address = server.address.clone();
+        std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(&address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(60)))
+                .unwrap();
+            write!(
+                stream,
+                "GET /?func=tet&base=slow&height=5 HTTP/1.1\r\nHost: test\r\n\r\n"
+            )
+            .unwrap();
+            let mut text = String::new();
+            stream.read_to_string(&mut text).unwrap();
+            text
+        })
+    };
+    // (the two that run now: the one asked for anew, and this one)
+    server.until("/stats", |reply| reply.body.contains("\"running\":2,"));
+    let stopped = server.until("/?func=tet&base=slow&height=5&stop=1", |reply| {
+        reply.body.contains("\"stopped\":true")
+    });
+    assert!(
+        stopped.body.contains("\"running_seconds\":"),
+        "{}",
+        stopped.body
+    );
+    let reply = waiting.join().unwrap();
+    assert!(reply.starts_with("HTTP/1.1 409 "), "{reply}");
+    assert!(
+        reply.contains(
+            "\"error\":\"the calculation was stopped on request after 0 s; ask again to calculate \
+             it\",\"status\":409,"
+        ),
+        "{reply}"
+    );
+
+    // The page: the button sends the form with stop=1, with or without a script.
+    let page = server.get("/?format=html&prec=20&func=tet&numbers=2&base=slow&height=1&stop=1");
+    assert_eq!(page.status, 200);
+    for part in [
+        "<h2 id=\"result-title\">Stopped</h2>",
+        "<p id=\"note\" class=\"note\">The calculation of exactly these values had run for ",
+        " and was told to stop.</p>",
+        "command: <code id=\"command\">tet 20 slow 1</code>",
+        "name=\"base\" value=\"slow\"",
+        "<button id=\"stop\" type=\"submit\" name=\"stop\" value=\"1\">Stop</button>",
+    ] {
+        assert!(page.body.contains(part), "{part}\n{}", page.body);
+    }
+    assert!(!page.body.contains("http-equiv") && !page.body.contains("data-running"));
+    assert!(all_gone(&[&second]));
+    let nothing = server.get("/?format=html&prec=20&func=tet&numbers=2&base=slow&height=1&stop=1");
+    assert!(nothing
+        .body
+        .contains("<h2 id=\"result-title\">Nothing to stop</h2>"));
+    // The fields of another choice: they are shown, and nothing is stopped or made.
+    let fields = server.get("/?format=html&func=ate&numbers=2&base=slow&height=1&stop=1");
+    assert!(fields
+        .body
+        .contains("The fields of the form are now those of the chosen"));
+
+    // The other program.
+    let run = server.get("/sm?expr=slow");
+    assert_eq!(run.status, 202);
+    let pid = written_pid(&server, "sm.pid");
+    assert!(runs(&pid));
+    let other = server.get("/sm?expr=slow&digits=40&stop=1");
+    assert!(other.body.contains("\"stopped\":false"), "{}", other.body);
+    assert!(runs(&pid));
+    let stop = server.get("/sm?expr=slow&stop=1");
+    assert_eq!(stop.status, 200);
+    assert!(
+        stop.body.starts_with(
+            "{\"expr\":\"slow\",\"mode\":\"both\",\"domain\":\"complex\",\"stopped\":true,"
+        ),
+        "{}",
+        stop.body
+    );
+    assert!(stop
+        .body
+        .ends_with(",\"command\":\"symbolic-math slow\"}\n"));
+    assert!(all_gone(&[&pid]));
+    let page = server.get("/sm?format=html&expr=slow&digits=&mode=both&domain=complex&stop=1");
+    assert!(page
+        .body
+        .contains("<h2 id=\"sm-title\">Nothing to stop</h2>"));
+    assert_eq!(server.calls().len(), 3);
+}
+
+#[test]
 fn the_page_of_a_calculation_that_still_runs_asks_again() {
     let server = Server::start(&[("TET_WEB_WAIT", "1")]);
     let target = "/?format=html&prec=20&func=tet&numbers=2&base=longer&height=7";
@@ -1395,7 +1575,9 @@ fn the_page_of_a_calculation_that_still_runs_asks_again() {
          this server: ask the same again later for the result; it may take up to 3 hours. This \
          page asks again every 5 seconds; in a browser that does not, follow the link.</p>",
         "<p id=\"again\"><a href=\"/?format=html&amp;prec=20&amp;func=tet&amp;numbers=2&amp;\
-         base=longer&amp;height=7&amp;again=1\">Ask again now</a></p>",
+         base=longer&amp;height=7&amp;again=1\">Ask again now</a> or <a id=\"stop-link\" \
+         href=\"/?format=html&amp;prec=20&amp;func=tet&amp;numbers=2&amp;base=longer&amp;height=7&amp;\
+         stop=1\">stop this calculation</a></p>",
         "command: <code id=\"command\">tet 20 longer 7</code>",
     ] {
         assert!(first.body.contains(part), "{part}\n{}", first.body);
@@ -1977,7 +2159,7 @@ fn a_run_of_symbolic_math_ends_at_the_time_limit_and_continues_when_it_takes_lon
         "<h2 id=\"sm-title\">Still calculating</h2>",
         "<section id=\"sm-result\" data-running=\"5\">",
         "<noscript><meta http-equiv=\"refresh\" content=\"5; url=/sm?format=html&amp;expr=longer&amp;digits=&amp;mode=both&amp;domain=complex&amp;again=1\"></noscript>",
-        "<p id=\"sm-again\"><a href=\"/sm?format=html&amp;expr=longer&amp;digits=&amp;mode=both&amp;domain=complex&amp;again=1\">Ask again now</a></p>",
+        "<p id=\"sm-again\"><a href=\"/sm?format=html&amp;expr=longer&amp;digits=&amp;mode=both&amp;domain=complex&amp;again=1\">Ask again now</a> or <a id=\"sm-stop-link\" href=\"/sm?format=html&amp;expr=longer&amp;digits=&amp;mode=both&amp;domain=complex&amp;stop=1\">stop this calculation</a></p>",
     ] {
         assert!(page.body.contains(part), "{part}\n{}", page.body);
     }
@@ -2463,8 +2645,8 @@ fn the_journal_has_what_the_senders_said_of_themselves() {
 }
 
 #[test]
-fn the_views_say_who_asked_for_what_and_are_for_this_machine_alone() {
-    let server = Server::start(&[("TET_WEB_OWN", "192.0.2.")]);
+fn the_views_say_who_asked_for_what_and_are_for_this_machine_alone_where_that_is_set() {
+    let server = Server::start(&[("TET_WEB_OWN", "192.0.2."), ("TET_WEB_VIEWS", "local")]);
     asked_by_a_few(&server);
     // The clients, the ones with the most calculations first.
     let users = fields(&server.get("/users?format=tsv&own=0").body);
@@ -2677,7 +2859,7 @@ fn the_views_say_who_asked_for_what_and_are_for_this_machine_alone() {
     assert_eq!(lines.len(), 3);
     // What the views are.
     let help = server.get("/views").body;
-    assert!(help.starts_with("The views of tet-web. ") && help.contains("\n  /log?by=F  "));
+    assert!(help.starts_with("The views of tet-web: ") && help.contains("\n  /log?by=F  "));
     // An option that is none is said, with the status of a wrong request.
     for (target, reason) in [
         (
@@ -2742,6 +2924,13 @@ fn the_views_say_who_asked_for_what_and_are_for_this_machine_alone() {
         }
     }
     assert_eq!(server.get("/log/").status, 404);
+    // (so the page has no links to them: only to what is for everybody)
+    let page = server.get("/").body;
+    assert!(
+        !page.contains("<a href=\"summary\">") && !page.contains("<a href=\"views\">"),
+        "{page}"
+    );
+    assert!(page.contains("<a href=\"status\">") && page.contains("<a href=\"stats\">"));
     // Looking is no use of the cache and no calculation.
     let status = server.get("/status").body;
     assert!(
@@ -2779,6 +2968,187 @@ fn the_views_say_who_asked_for_what_and_are_for_this_machine_alone() {
     // (a whole address is that address alone)
     let other = server.get("/log?client=203.0.113.50,198.51.100.90").body;
     assert!(other.starts_with("# 0 entries, "), "{other}");
+}
+
+#[test]
+fn the_views_are_for_everybody_with_the_addresses_cut_short() {
+    let server = Server::start(&[("TET_WEB_OWN", "192.0.2."), ("TET_WEB_WAIT", "1")]);
+    asked_by_a_few(&server);
+    // What a proxy passes on comes from elsewhere.
+    let outside = "X-Forwarded-For: 203.0.113.77\r\n";
+    let clients = "/log?by=client&own=1&format=tsv";
+    // The machine itself sees the addresses as they are.
+    let whole = server.get(clients).body;
+    for address in [
+        "203.0.113.5",
+        "198.51.100.9",
+        "192.0.2.44",
+        "2001:db8:1:2::9",
+    ] {
+        assert!(whole.contains(address), "{address}\n{whole}");
+    }
+    // The others see an IPv4 address without its last byte, an IPv6 one by
+    // its first 48 bits, and the owner's as one address that says nothing.
+    let cut = server.ask("GET", clients, outside);
+    assert_eq!(cut.status, 200);
+    for address in [
+        "203.0.113.0\t",
+        "198.51.100.0\t",
+        "2001:db8:1::\t",
+        "0.0.0.0\t",
+        "127.0.0.1\t",
+    ] {
+        assert!(cut.body.contains(address), "{address}\n{}", cut.body);
+    }
+    for address in ["203.0.113.5", "198.51.100.9", "192.0.2.", "2001:db8:1:2"] {
+        assert!(!cut.body.contains(address), "{address}\n{}", cut.body);
+    }
+    // A table for people begins with what was done to it; the owner's
+    // requests are still the owner's.
+    let summary = server.ask("GET", "/summary", outside).body;
+    let lines: Vec<&str> = summary.lines().collect();
+    assert_eq!(
+        lines[0],
+        "# as everybody sees it: the addresses of the clients without their last byte (IPv4) or \
+         beyond their first 48 bits (IPv6), the owner's as 0.0.0.0, and without the numbers of \
+         the calculations that still run"
+    );
+    assert!(lines[1].starts_with("tet-web at 20"), "{summary}");
+    assert!(
+        lines[3].ends_with(
+            " of the entries are of this machine and of the owner's addresses (TET_WEB_OWN): \
+             left out, own=1 counts them"
+        ),
+        "{summary}"
+    );
+    assert_eq!(
+        lines[3].split(' ').next(),
+        server
+            .get("/summary")
+            .body
+            .lines()
+            .nth(2)
+            .unwrap()
+            .split(' ')
+            .next()
+    );
+    let owner = server
+        .ask("GET", "/log?own=only&kind=browser", outside)
+        .body;
+    assert!(
+        owner.contains("  0.0.0.0  browser*  200  ") && owner.contains("  GET /stats"),
+        "{owner}"
+    );
+    for (target, part) in [
+        ("/users", "# as everybody sees it: "),
+        ("/log", "# as everybody sees it: "),
+        ("/log?last=3&text=tet", "  tet 20 2 3 = "),
+        ("/views", "The views of tet-web: "),
+        ("/cache", "f=tet prec=20 base=2 height=3 "),
+        ("/cache?stats=1", "the cache keeps 2 results in "),
+        ("/cache?sort=hits", "# 2 kept entries, "),
+        ("/running", "0 calculations run, at most "),
+    ] {
+        for header in [outside, "Via: 1.1 Caddy\r\n"] {
+            let shown = server.ask("GET", target, header);
+            assert_eq!(shown.status, 200, "{target}");
+            assert!(shown.body.contains(part), "{target}: {}", shown.body);
+        }
+    }
+    // The page says where they are.
+    let page = server.get("/").body;
+    for link in [
+        "summary", "log", "users", "cache", "running", "status", "stats", "views",
+    ] {
+        assert!(page.contains(&format!("<a href=\"{link}\">")), "{link}");
+    }
+    let robots = server.get("/robots.txt").body;
+    assert!(robots.contains("Disallow: /log\n") && robots.contains("Disallow: /summary\n"));
+
+    // A calculation that still runs: the others are not told its numbers,
+    // with which anybody could stop it.
+    let slow = "/?func=tet&base=slow&height=0.5";
+    let first = server.ask("GET", slow, "X-Forwarded-For: 203.0.113.5\r\n");
+    assert_eq!(first.status, 202);
+    let pid = written_pid(&server, "tet.pid");
+    server.logged(": still running after ");
+    let own = server.get("/running").body;
+    assert!(
+        own.contains("  203.0.113.5  f=tet prec=20 base=slow height=0.5"),
+        "{own}"
+    );
+    let seen = server.ask("GET", "/running", outside).body;
+    assert!(
+        seen.contains("  203.0.113.0  f=tet prec=20 (its numbers are not shown while it runs)"),
+        "{seen}"
+    );
+    let listed = server.ask("GET", "/cache", outside).body;
+    assert!(
+        listed.contains("\nf=tet prec=20 running=") && listed.contains("f=tet prec=20 base=2 "),
+        "{listed}"
+    );
+    let log = server.ask("GET", "/log?text=still", outside).body;
+    assert!(
+        log.contains("  tet 20 ...: still running after 1 s"),
+        "{log}"
+    );
+    let fields = server
+        .ask("GET", "/log?text=still&format=tsv", outside)
+        .body;
+    assert!(fields.contains("\t/?...\t"), "{fields}");
+    // (what is looked for is looked for in what is shown)
+    let sought = server.ask("GET", "/log?text=slow", outside).body;
+    assert!(sought.contains("# 0 entries"), "{sought}");
+    let by_command = server.ask("GET", "/log?by=command&calcs=1", outside).body;
+    for body in [&seen, &listed, &log, &fields, &by_command] {
+        assert!(!body.contains("slow"), "{body}");
+    }
+    assert!(server
+        .get("/log?text=still")
+        .body
+        .contains("tet 20 slow 0.5: still running after 1 s"));
+    // Who knows the numbers stops it; what has ended is told to everybody.
+    let stop = server.ask("GET", &format!("{slow}&stop=1"), outside);
+    assert!(stop.body.contains("\"stopped\":true"), "{}", stop.body);
+    assert!(all_gone(&[&pid]));
+    server.logged(" - DONE tet 20 slow 0.5 -> 409 ");
+    let log = server
+        .until("/log?last=6", |reply| reply.body.contains(" DONE "))
+        .body;
+    assert!(
+        log.contains("  tet 20 slow 0.5: the calculation was stopped on request"),
+        "{log}"
+    );
+    let after = server.ask("GET", "/log?text=slow", outside).body;
+    assert!(
+        after.contains("  tet 20 slow 0.5: still running after 1 s")
+            && after.contains("  tet 20 slow 0.5: told to stop after "),
+        "{after}"
+    );
+    let stopped = server
+        .ask("GET", "/log?outcome=stopped&format=tsv", outside)
+        .body;
+    assert_eq!(stopped.lines().count(), 3, "{stopped}");
+    assert!(
+        stopped.contains("\t409\t")
+            && stopped.contains("\t/?func=tet&base=slow&height=0.5&stop=1\t"),
+        "{stopped}"
+    );
+    let stops = server.ask("GET", "/log?via=stop&format=tsv", outside).body;
+    assert_eq!(stops.lines().count(), 2, "{stops}");
+    assert!(stops.contains("\ttold to stop after "), "{stops}");
+
+    // Everything for everybody, where that is set.
+    let open = Server::start(&[("TET_WEB_OWN", "192.0.2."), ("TET_WEB_VIEWS", "open")]);
+    asked_by_a_few(&open);
+    let shown = open.ask("GET", clients, outside).body;
+    assert!(
+        shown.contains("\n203.0.113.5\t")
+            && shown.contains("\n192.0.2.44\t")
+            && shown.contains("\n2001:db8:1:2::9\t"),
+        "{shown}"
+    );
+    assert!(!open.ask("GET", "/summary", outside).body.starts_with('#'));
 }
 
 #[test]

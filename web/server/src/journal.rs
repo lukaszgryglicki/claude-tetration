@@ -105,6 +105,8 @@ pub enum Via {
     /// No request at all: the end of a calculation that none waited for
     /// any more.
     End,
+    /// The request asked to stop a calculation, not to make it.
+    Stop,
 }
 
 impl Via {
@@ -115,6 +117,7 @@ impl Via {
             Via::Miss => "MISS",
             Via::Wait => "WAIT",
             Via::End => "DONE",
+            Via::Stop => "STOP",
         }
     }
 
@@ -125,6 +128,7 @@ impl Via {
             "MISS" => Some(Via::Miss),
             "WAIT" => Some(Via::Wait),
             "DONE" | "END" => Some(Via::End),
+            "STOP" => Some(Via::Stop),
             _ => None,
         }
     }
@@ -150,10 +154,12 @@ pub enum Ended {
     Running,
     /// The request never reached a program: it was no calculation.
     Rejected,
+    /// Somebody asked to stop the calculation.
+    Stopped,
 }
 
 impl Ended {
-    pub const ALL: [Ended; 8] = [
+    pub const ALL: [Ended; 9] = [
         Ended::None,
         Ended::Value,
         Ended::Refused,
@@ -162,6 +168,7 @@ impl Ended {
         Ended::Failed,
         Ended::Running,
         Ended::Rejected,
+        Ended::Stopped,
     ];
 
     pub fn name(self) -> &'static str {
@@ -174,6 +181,7 @@ impl Ended {
             Ended::Failed => "failed",
             Ended::Running => "running",
             Ended::Rejected => "rejected",
+            Ended::Stopped => "stopped",
         }
     }
 
@@ -430,6 +438,7 @@ const FAILURES: [&str; 11] = [
 fn ended(rest: &str, status: u16) -> (Ended, String) {
     let by_status = || match status {
         202 => Ended::Running,
+        409 => Ended::Stopped,
         422 => Ended::Refused,
         500 => Ended::Failed,
         503 => Ended::Busy,
@@ -458,6 +467,10 @@ fn ended(rest: &str, status: u16) -> (Ended, String) {
         Ended::Timeout
     } else if reason.starts_with("all slots are busy") {
         Ended::Busy
+    } else if reason.starts_with(crate::api::STOPPED) || reason.starts_with("told to stop") {
+        Ended::Stopped
+    } else if reason.starts_with("nothing to stop") {
+        Ended::None
     } else if FAILURES.iter().any(|mark| reason.contains(mark)) {
         Ended::Failed
     } else {
@@ -484,6 +497,7 @@ pub fn noted(note: &str, status: u16) -> Noted {
         "HIT" => Via::Hit,
         "MISS" => Via::Miss,
         "WAIT" => Via::Wait,
+        "STOP" => Via::Stop,
         _ => {
             return Noted {
                 result: note.to_string(),
@@ -747,7 +761,7 @@ impl Entry {
     /// Whether the request asked for a calculation that a program was, or
     /// had been, run for.
     pub fn is_calculation(&self) -> bool {
-        !matches!(self.via, Via::None | Via::End)
+        !matches!(self.via, Via::None | Via::End | Via::Stop)
     }
 
     /// Whether the entry started a calculation that had not ended when
@@ -760,7 +774,7 @@ impl Entry {
     /// calculation that it started and saw the end of.
     pub fn ran(&self) -> f64 {
         match (self.via, self.ended) {
-            (_, Ended::Running) | (Via::Hit | Via::Wait | Via::None, _) => 0.0,
+            (_, Ended::Running) | (Via::Hit | Via::Wait | Via::None | Via::Stop, _) => 0.0,
             (Via::Miss, Ended::Busy) => 0.0,
             // (the time limit has no time of its own in the log: the
             // request waited that long)

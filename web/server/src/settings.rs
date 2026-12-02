@@ -8,6 +8,29 @@ use std::time::Duration;
 
 use crate::api::span;
 
+/// Who is shown the views of the server (`/summary`, `/log`, `/users`,
+/// `/cache`, `/running`): what everybody asked for, and from where.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Audience {
+    /// The machine of the server alone.
+    Machine,
+    /// Everybody; a request from elsewhere sees the addresses of the
+    /// clients cut short and no numbers of a calculation that still runs.
+    Masked,
+    /// Everybody, everything.
+    Everybody,
+}
+
+impl Audience {
+    pub fn name(self) -> &'static str {
+        match self {
+            Audience::Machine => "local",
+            Audience::Masked => "masked",
+            Audience::Everybody => "open",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// How long the requests for a computation wait, counted from the
@@ -27,10 +50,12 @@ pub struct Settings {
     /// that end with a `.` or a `:`, networks (`views::pattern`). The
     /// views can leave their requests out.
     pub own: Vec<String>,
+    /// Who is shown the views.
+    pub views: Audience,
 }
 
 /// The names of these settings, in the environment and in the file.
-pub const NAMES: [&str; 7] = [
+pub const NAMES: [&str; 8] = [
     "TET_WEB_WAIT",
     "TET_WEB_TIMEOUT",
     "TET_WEB_JOBS",
@@ -38,6 +63,7 @@ pub const NAMES: [&str; 7] = [
     "TET_WEB_MEMORY_MB",
     "TET_WEB_NICE",
     "TET_WEB_OWN",
+    "TET_WEB_VIEWS",
 ];
 
 /// How often the file is looked at.
@@ -120,6 +146,18 @@ impl Settings {
             .map(crate::views::pattern)
             .collect::<Result<Vec<String>, String>>()
             .map_err(|reason| format!("TET_WEB_OWN has {reason}; commas stand between them"))?;
+        let views = match text("TET_WEB_VIEWS").as_deref() {
+            None | Some("masked") => Audience::Masked,
+            Some("local") => Audience::Machine,
+            Some("open") => Audience::Everybody,
+            Some(other) => {
+                return Err(format!(
+                    "TET_WEB_VIEWS={other:?} is not masked (the views are for everybody, with \
+                     the addresses of the clients cut short), open (for everybody, as they \
+                     are) or local (for this machine alone)"
+                ))
+            }
+        };
         Ok(Settings {
             wait: Duration::from_secs(time("TET_WEB_WAIT", 120)?),
             timeout: Duration::from_secs(time("TET_WEB_TIMEOUT", 10_800)?),
@@ -128,6 +166,7 @@ impl Settings {
             memory,
             nice,
             own,
+            views,
         })
     }
 
@@ -139,9 +178,14 @@ impl Settings {
             [] => String::new(),
             own => format!(", the owner's addresses: {}", own.join(" ")),
         };
+        // (said only where they are not for everybody with masked addresses)
+        let views = match self.views {
+            Audience::Masked => String::new(),
+            other => format!(", the views: {}", other.name()),
+        };
         format!(
             "a request waits {}, a calculation may take {}, {} at a time, threads of one tet: \
-             {}, its memory: {}, its niceness: {}{own}",
+             {}, its memory: {}, its niceness: {}{own}{views}",
             span(self.wait.as_secs()),
             span(self.timeout.as_secs()),
             self.jobs,
@@ -375,6 +419,7 @@ mod tests {
                 memory: None,
                 nice: None,
                 own: Vec::new(),
+                views: Audience::Masked,
             }
         );
         // An empty value is the default too.
@@ -407,6 +452,7 @@ mod tests {
                 memory: Some(512 << 20),
                 nice: Some(10),
                 own: vec!["203.0.113.7".into(), "2001:db8:1:".into(), "10.0.".into()],
+                views: Audience::Masked,
             }
         );
         assert_eq!(
@@ -490,8 +536,47 @@ mod tests {
                 memory: Some(1024 << 20),
                 nice: Some(10),
                 own: Vec::new(),
+                views: Audience::Masked,
             })
         );
+    }
+
+    #[test]
+    fn the_views_are_for_everybody_with_or_without_whole_addresses_or_for_this_machine() {
+        let views = |text: &str| from(&[("TET_WEB_VIEWS", text)]).map(|settings| settings.views);
+        assert_eq!(
+            from(&[]).map(|settings| settings.views),
+            Ok(Audience::Masked)
+        );
+        assert_eq!(views(""), Ok(Audience::Masked));
+        assert_eq!(views(" masked "), Ok(Audience::Masked));
+        assert_eq!(views("open"), Ok(Audience::Everybody));
+        assert_eq!(views("local"), Ok(Audience::Machine));
+        let error = views("all").unwrap_err();
+        assert!(
+            error.starts_with("TET_WEB_VIEWS=\"all\" is not masked (the views are for everybody"),
+            "{error}"
+        );
+        // The settings say it where it is not the default.
+        for (audience, said) in [
+            (
+                Audience::Machine,
+                ", its niceness: that of the server, the views: local",
+            ),
+            (Audience::Masked, ", its niceness: that of the server"),
+            (
+                Audience::Everybody,
+                ", its niceness: that of the server, the views: open",
+            ),
+        ] {
+            assert_eq!(views(audience.name()), Ok(audience));
+            let settings = from(&[("TET_WEB_VIEWS", audience.name())]).unwrap();
+            assert!(
+                settings.described().ends_with(said),
+                "{}",
+                settings.described()
+            );
+        }
     }
 
     #[test]

@@ -133,17 +133,21 @@ function fail(part, message) {
   result.replaceChildren(title, error);
 }
 
-// Asks for the page at `target` and shows its result in the part.
-async function calculate(part, target) {
+// Asks for the page at `target` and shows its result in the part. With
+// `stop` the page is asked to stop the calculation of the form: the address
+// that is shown stays the one of the form, without the request to stop.
+async function calculate(part, target, stop) {
   const button = byId(part.button);
   const status = byId(part.status);
   part.latest += 1;
   const mine = part.latest;
   // The address says what the page shows, as it does without the script.
   window.history.replaceState(null, '', target);
+  if (stop) target += '&stop=1';
   const started = Date.now();
   const tick = () => {
-    status.textContent = `calculating… ${((Date.now() - started) / 1000).toFixed(1)} s`;
+    const doing = stop ? 'stopping' : 'calculating';
+    status.textContent = `${doing}… ${((Date.now() - started) / 1000).toFixed(1)} s`;
   };
   button.disabled = true;
   tick();
@@ -180,10 +184,22 @@ async function calculate(part, target) {
   }
 }
 
-function calculateTet() {
+function calculateTet(stop) {
   remember();
-  calculate(tet, address());
+  calculate(tet, address(), stop);
 }
+
+// Whether the button `Stop` sent the form. The button says so itself when
+// it is clicked: an older browser does not name it in the event of the form.
+let stopPressed = false;
+for (const id of ['stop', 'sm-stop']) {
+  byId(id).addEventListener('click', () => { stopPressed = true; });
+}
+const stops = (event) => {
+  const stop = stopPressed || Boolean(event.submitter && event.submitter.name === 'stop');
+  stopPressed = false;
+  return stop;
+};
 
 for (const radio of document.querySelectorAll('input[name="func"], input[name="numbers"]')) {
   radio.addEventListener('change', () => {
@@ -193,11 +209,11 @@ for (const radio of document.querySelectorAll('input[name="func"], input[name="n
 }
 byId('form').addEventListener('submit', (event) => {
   event.preventDefault();
-  calculateTet();
+  calculateTet(stops(event));
 });
 byId('sm-form').addEventListener('submit', (event) => {
   event.preventDefault();
-  calculate(sm, smAddress());
+  calculate(sm, smAddress(), stops(event));
 });
 // Ctrl+Enter (Cmd+Enter) in the field of the inputs sends them.
 byId('expr').addEventListener('keydown', (event) => {

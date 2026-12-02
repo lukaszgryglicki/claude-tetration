@@ -9,6 +9,7 @@
 //! the bound the results that were used longest ago are dropped.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -40,12 +41,20 @@ pub struct Running {
     asked: Instant,
     outcome: Mutex<Option<Arc<Outcome>>>,
     done: Condvar,
+    /// Somebody asked to stop the computation.
+    stop: AtomicBool,
 }
 
 impl Running {
     /// When the computation was asked for first.
     pub fn asked(&self) -> Instant {
         self.asked
+    }
+
+    /// Whether somebody asked to stop the computation: what runs it looks
+    /// here, and ends it.
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
     }
 
     fn outcome(&self) -> MutexGuard<'_, Option<Arc<Outcome>>> {
@@ -135,7 +144,7 @@ fn cost(key: &str, outcome: &Outcome) -> usize {
             text.len() + files.iter().map(kept).sum::<usize>()
         }
         Outcome::Refused { message, .. } | Outcome::Failed { message } => message.len(),
-        Outcome::Timeout { .. } | Outcome::Busy => 0,
+        Outcome::Timeout { .. } | Outcome::Busy | Outcome::Stopped { .. } => 0,
     };
     2 * key.len() + texts + 256
 }
@@ -325,6 +334,7 @@ impl Cache {
                         asked: Instant::now(),
                         outcome: Mutex::new(None),
                         done: Condvar::new(),
+                        stop: AtomicBool::new(false),
                     });
                     state
                         .entries
@@ -344,6 +354,19 @@ impl Cache {
             Found::New(_) => counts.misses += 1,
         });
         found
+    }
+
+    /// Tells the computation of `key` that is under way to stop, and says
+    /// when it was asked for; `None` when no computation of exactly that
+    /// key runs. Nothing is started, and a kept outcome stays.
+    pub fn stop(&self, key: &str) -> Option<Instant> {
+        match self.state().entries.get(key) {
+            Some(Entry::Running(running)) => {
+                running.stop.store(true, Ordering::Relaxed);
+                Some(running.asked)
+            }
+            _ => None,
+        }
     }
 
     /// Drops the kept `outcome` of `key`, if that is still what is kept:

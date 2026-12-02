@@ -1065,9 +1065,11 @@ differences:
   below) and is a rounding residue in the plotters: `exp(ln(-3))` is an
   error here and `−3 + 3.7e-16i` there;
 * `atan2`, `w`, `min`, `max`, `hypot`, `agm`, `lgamma`, `digamma`, `zeta`,
-  `erf`, `erfc`, `ei`, `li2` and `**` exist only here, and so do pentation
-  and zeration: `^^^`, `pen`, `plog`, `proot`, `∘`, `zer`, `hyp0`, `zlog`,
-  `lzer`, `lzinv`.
+  `erf`, `erfc`, `ei`, `li2` and `**` exist only here. Pentation and
+  zeration (`^^^`, `pen`, `plog`, `proot`, `∘`, `zer`, `hyp0`, `zlog`,
+  `lzer`, `lzinv`, § 3.4) are in all three since 2 December 2026, with the
+  same precedences: the plotters run `tet` for a pentation and compute both
+  zerations themselves.
 
 **Precision.** Every operation of an expression is a correctly rounded MPFR
 or MPC operation, or a tetration of this library. The expression is

@@ -18,7 +18,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::api::{json_string, shell_quoted, Format, Outcome, Pending, Rejected, Written};
 use crate::guard::Guard;
-use crate::run::{exited, limits, stop};
+use crate::run::{exited, limits, stop, Ending};
 use crate::settings::Shared;
 
 /// The longest text of inputs: it travels in the address of a request.
@@ -576,13 +576,19 @@ impl Runner {
     }
 
     /// Runs the program on the inputs and reads what it printed and wrote.
-    pub fn run(&self, program: &Program, settings: &Shared, guard: &Guard) -> Outcome {
+    pub fn run(
+        &self,
+        program: &Program,
+        settings: &Shared,
+        guard: &Guard,
+        stopped: &dyn Fn() -> bool,
+    ) -> Outcome {
         let failed = |message: String| Outcome::Failed { message };
         let directory = match self.directory() {
             Ok(directory) => directory,
             Err(error) => return failed(format!("no directory for the run: {error}")),
         };
-        let outcome = self.run_in(&directory, program, settings, guard);
+        let outcome = self.run_in(&directory, program, settings, guard, stopped);
         let _ = std::fs::remove_dir_all(&directory);
         // (only when no other run has its directory there)
         let _ = std::fs::remove_dir(&self.work);
@@ -595,6 +601,7 @@ impl Runner {
         program: &Program,
         settings: &Shared,
         guard: &Guard,
+        stopped: &dyn Fn() -> bool,
     ) -> Outcome {
         let failed = |message: String| Outcome::Failed { message };
         let now = settings.now();
@@ -632,16 +639,22 @@ impl Runner {
             let _ = input.write_all(program.text.as_bytes());
             let _ = input.write_all(b"\n");
         }
-        let status = match exited(&mut child, started, || settings.now().timeout) {
-            Ok((Some(status), _)) => {
+        let status = match exited(&mut child, started, || settings.now().timeout, stopped) {
+            Ok(Ending::Exited(status)) => {
                 // (what the program left running ends with it)
                 stop(&mut child);
                 status
             }
-            Ok((None, limit)) => {
+            Ok(Ending::Limit(limit)) => {
                 stop(&mut child);
                 return Outcome::Timeout {
                     limit: limit.as_secs(),
+                };
+            }
+            Ok(Ending::Stopped) => {
+                stop(&mut child);
+                return Outcome::Stopped {
+                    seconds: started.elapsed().as_secs_f64(),
                 };
             }
             Err(error) => {
@@ -752,6 +765,21 @@ pub fn rendered_pending(program: &Program, pending: &Pending, format: Format) ->
     ));
     fields.push(format!("\"limit_seconds\":{}", pending.limit));
     fields.push("\"cached\":false".into());
+    fields.push(format!("\"command\":{}", json_string(&program.command())));
+    format!("{{{}}}\n", fields.join(","))
+}
+
+/// The body of the reply to a request to stop a run.
+pub fn rendered_stop(
+    program: &Program,
+    ran: Option<std::time::Duration>,
+    format: Format,
+) -> String {
+    if format == Format::Text {
+        return crate::api::stop_text(ran);
+    }
+    let mut fields = request_fields(program);
+    fields.extend(crate::api::stop_fields(ran));
     fields.push(format!("\"command\":{}", json_string(&program.command())));
     format!("{{{}}}\n", fields.join(","))
 }

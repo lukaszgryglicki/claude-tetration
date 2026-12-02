@@ -28,7 +28,7 @@
 #
 # Who asks, for what, how often, from where, and how long it takes. The
 # server keeps every request with what its sender said of itself (its
-# journal), and shows it to this machine alone:
+# journal), and shows all of it to this machine alone:
 #
 #   tet-webctl summary [OPTIONS]   the overview: the last hour, day, week
 #                              and month; by day; what sent the requests;

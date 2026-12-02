@@ -231,6 +231,105 @@ pub fn network(client: &str) -> String {
     }
 }
 
+/// A client as a request from elsewhere is shown it: an IPv4 address
+/// without its last byte, an IPv6 address by its first 48 bits. The machine
+/// of the server itself stays what it is.
+pub fn masked(client: &str) -> String {
+    match client
+        .parse::<IpAddr>()
+        .map(|address| address.to_canonical())
+    {
+        Ok(address) if address.is_loopback() => client.to_string(),
+        Ok(IpAddr::V4(address)) => {
+            let bytes = address.octets();
+            format!("{}.{}.{}.0", bytes[0], bytes[1], bytes[2])
+        }
+        Ok(IpAddr::V6(address)) => {
+            let parts = address.segments();
+            format!("{:x}:{:x}:{:x}::", parts[0], parts[1], parts[2])
+        }
+        Err(_) => client.to_string(),
+    }
+}
+
+/// The address that stands for every address of the owner where the
+/// addresses are cut short.
+pub const OWNER: &str = "0.0.0.0";
+
+/// A client as a request from elsewhere is shown it: the owner as `OWNER`,
+/// everybody else cut short (`masked`); the machine of the server itself
+/// stays what it is.
+pub fn outward(client: &str, own: &[String]) -> String {
+    let local = client
+        .parse::<IpAddr>()
+        .is_ok_and(|address| address.to_canonical().is_loopback());
+    match !local && is_own(client, own) {
+        true => OWNER.to_string(),
+        false => masked(client),
+    }
+}
+
+/// What a view says first when it is not shown as the machine itself sees
+/// it.
+pub const MASKED: &str = "# as everybody sees it: the addresses of the clients without their last \
+byte (IPv4) or beyond their first 48 bits (IPv6), the owner's as 0.0.0.0, and without the numbers \
+of the calculations that still run\n";
+
+/// The command of a calculation that still runs, as a request from
+/// elsewhere is shown it: the program, the function and the precision.
+/// The numbers are left out: who knows them can stop the calculation.
+pub fn veiled(command: &str) -> String {
+    let mut words = command.split(' ');
+    let mut kept = Vec::new();
+    match words.next() {
+        Some("tet") => {
+            kept.push("tet");
+            for word in words {
+                kept.push(word);
+                if !word.starts_with("--") {
+                    break;
+                }
+            }
+        }
+        Some(program) => kept.push(program),
+        None => {}
+    }
+    format!("{} ...", kept.join(" "))
+}
+
+/// The entries and the owner's addresses as a request from elsewhere is
+/// shown them (`masked`, `veiled`); `running` has the commands of the
+/// calculations that run now. A page of this site that a request came from
+/// is shown without its query: it may be the page of such a calculation.
+pub fn public(
+    entries: &[Arc<Entry>],
+    own: &[String],
+    running: &HashSet<String>,
+) -> (Vec<Arc<Entry>>, Vec<String>) {
+    let shown = entries
+        .iter()
+        .map(|entry| {
+            let mut entry = Entry::clone(entry);
+            entry.client = outward(&entry.client, own).into();
+            if running.contains(&entry.command) {
+                entry.command = veiled(&entry.command);
+                if let Some((path, _)) = entry.target.split_once('?') {
+                    entry.target = format!("{path}?...");
+                }
+            }
+            if let Some((path, _)) = entry
+                .referer
+                .split_once('?')
+                .filter(|_| !elsewhere(&entry.referer))
+            {
+                entry.referer = format!("{path}?...").into();
+            }
+            Arc::new(entry)
+        })
+        .collect();
+    (shown, vec![OWNER.to_string()])
+}
+
 /// What names clients, in lower case: a whole address (`203.0.113.7`), the
 /// beginning of addresses, which ends with a `.` or a `:` (`203.0.113.`,
 /// `2001:db8:1:`), or a network (`203.0.113.0/24`, `2001:db8:1:2::/64`).
@@ -622,12 +721,15 @@ impl Options {
                 "via" | "source" => {
                     options.via = Some(
                         Via::named(value)
-                            .ok_or_else(|| one_of("hit, miss, wait, done, none".into()))?,
+                            .ok_or_else(|| one_of("hit, miss, wait, done, stop, none".into()))?,
                     );
                 }
                 "outcome" => {
                     options.outcome = Some(Ended::named(value).ok_or_else(|| {
-                        one_of("ok, refused, timeout, busy, failed, running, rejected, none".into())
+                        one_of(
+                            "ok, refused, timeout, busy, failed, running, rejected, stopped, none"
+                                .into(),
+                        )
                     })?);
                 }
                 "kind" => {
@@ -2014,8 +2116,14 @@ pub fn cache_stats(kept: &[Kept], running: usize, counts: &CacheCounts) -> Strin
 
 /// What the views are and what they take.
 pub const HELP: &str = "\
-The views of tet-web. They are shown to this machine alone, never through
-the proxy: they say what everybody asked for, and from where.
+The views of tet-web: what everybody asked for, and from where. Who is
+shown them is the setting TET_WEB_VIEWS. masked (the default): everybody;
+a request that does not come from this machine itself sees the addresses
+of the clients cut short (an IPv4 address without its last byte, an IPv6
+address by its first 48 bits, the owner's as 0.0.0.0), a calculation that
+still runs without its numbers (who knows them can stop it), and a page of
+this site that a request came from without its query. open: everybody, as
+this machine sees them. local: this machine alone, never through the proxy.
 
   /summary      the overview: the last hour, day, week, month; by day; what
                 sent the requests, with which programs and systems; the
@@ -2065,8 +2173,10 @@ Which entries (every view of the journal):
   status=S          200, 404, or a class: 4xx, 5xx
   via=V             hit (from the cache), miss (calculated for this
                     request), wait (calculated for an earlier one), done
-                    (no request: the end of a calculation), none
-  outcome=O         ok, refused, timeout, busy, failed, running, rejected
+                    (no request: the end of a calculation), stop (a
+                    request to stop a calculation), none
+  outcome=O         ok, refused, timeout, busy, failed, running, rejected,
+                    stopped (somebody asked to stop it)
   min=SECONDS       only the calculations that ran at least so long
   text=WORDS        only entries that have the text: in the address, the
                     request, the command, the result, the agent, the referer
@@ -2334,6 +2444,73 @@ mod tests {
 
     fn own() -> Vec<String> {
         vec!["192.0.2.200".to_string()]
+    }
+
+    #[test]
+    fn what_everybody_is_shown_has_no_whole_address_and_no_numbers_of_what_runs() {
+        for (client, shown) in [
+            ("203.0.113.77", "203.0.113.0"),
+            ("::ffff:203.0.113.77", "203.0.113.0"),
+            ("2001:db8:1:2:ffff::1", "2001:db8:1::"),
+            ("127.0.0.1", "127.0.0.1"),
+            ("::1", "::1"),
+            ("-", "-"),
+        ] {
+            assert_eq!(masked(client), shown, "{client}");
+        }
+        for (command, shown) in [
+            ("tet 20 2 0.5", "tet 20 ..."),
+            ("tet --ssrt 20 650 -0.47", "tet --ssrt 20 ..."),
+            ("tet --lzer 20 1 2 e", "tet --lzer 20 ..."),
+            ("symbolic-math '2^^0.5'", "symbolic-math ..."),
+        ] {
+            assert_eq!(veiled(command), shown, "{command}");
+        }
+        let mut journal = journal();
+        // (the page of the calculation that runs asked for a file)
+        let mut file = Entry::clone(&journal[0]);
+        file.referer = "/?format=html&func=ssrt&value=650&height=-0.47".into();
+        journal.push(Arc::new(file));
+        let running = HashSet::from(["tet --ssrt 20 650 -0.47".to_string()]);
+        let (shown, owners) = public(&journal, &own(), &running);
+        assert_eq!(owners, [OWNER]);
+        assert_eq!(shown.len(), journal.len());
+        let all = super::shown(
+            &shown,
+            &options("last=all&wide=1&own=1&format=tsv"),
+            &owners,
+        );
+        // No whole address but that of the machine itself; the owner is
+        // still the owner.
+        for whole in ["198.51.100.7", "2001:db8:1:2", "192.0.2.200", "192.0.2.77"] {
+            assert!(!all.contains(whole), "{whole}: {all}");
+        }
+        for cut in ["\t198.51.100.0\t", "\t2001:db8:1::\t", "\t127.0.0.1\t"] {
+            assert!(all.contains(cut), "{cut}: {all}");
+        }
+        assert!(all.contains("\t0.0.0.0\tbrowser\t1\tGET\t200\t"), "{all}");
+        // What runs is there without its numbers, in every field; what
+        // has ended is whole.
+        assert!(!all.contains("650") && !all.contains("-0.47"), "{all}");
+        assert!(
+            all.contains("\t/?...\ttet --ssrt 20 ...\tstill running after 5 minutes\t"),
+            "{all}"
+        );
+        assert!(
+            all.contains("\t\ttet --ssrt 20 ...\tno result within 6 hours"),
+            "{all}"
+        );
+        assert!(all.contains("\t?\t/?...\t"), "{all}");
+        assert!(
+            all.contains("\ttet 20 2 0.5\t1.4587818160364217007 0\t"),
+            "{all}"
+        );
+        assert!(all.contains("\thttps://tetrationforum.org/showthread.php?tid=1830\t"));
+        // Nothing runs: only the addresses and the pages of this site differ.
+        let (idle, _) = public(&journal, &own(), &HashSet::new());
+        let idle = super::shown(&idle, &options("last=all&own=1&format=tsv"), &owners);
+        assert!(idle.contains("\ttet --ssrt 20 650 -0.47\t"), "{idle}");
+        assert!(!idle.contains("&value=650&height=-0.47\t\t"), "{idle}");
     }
 
     #[test]
@@ -2618,8 +2795,8 @@ mod tests {
             ("program=maple", "program=\"maple\" is not one of tet, sm, none"),
             ("own=maybe", "own=\"maybe\" is not one of 1, 0, only"),
             ("status=ok", "status=\"ok\" is no status: 200, 404, or a class as 4xx, 5xx"),
-            ("via=luck", "via=\"luck\" is not one of hit, miss, wait, done, none"),
-            ("outcome=fine", "outcome=\"fine\" is not one of ok, refused, timeout, busy, failed, running, rejected, none"),
+            ("via=luck", "via=\"luck\" is not one of hit, miss, wait, done, stop, none"),
+            ("outcome=fine", "outcome=\"fine\" is not one of ok, refused, timeout, busy, failed, running, rejected, stopped, none"),
             ("kind=person", "kind=\"person\" is not one of browser, maybe, bot, ai, tool, none, old"),
             ("by=weekday", "by=\"weekday\" is not one of client, net, day, hour, program, func, command, agent, kind, browser, os, referer, origin, language, status, path, outcome, via, proto"),
             ("sort=calcs", "sort=\"calcs\" is not one of time, longest, slowest, size"),

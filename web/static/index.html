@@ -67,7 +67,11 @@
 </fieldset>
 
 <button id="calculate" type="submit">Calculate</button>
+<button id="stop" type="submit" name="stop" value="1">Stop</button>
 <span id="status" role="status"></span>
+<p class="hint"><b>Stop</b> ends the calculation of exactly what the form says, if it runs: the
+  function, the precision and the numbers as they are written. Who does not know them cannot stop
+  it.</p>
 </form>
 
 <section id="result"{{running}}>{{result}}</section>
@@ -103,7 +107,7 @@
     at a time: while all of them are busy a new one is turned away, to be asked for again later.
     Source: <a href="https://github.com/lukaszgryglicki/claude-tetration">claude-tetration</a>
     (AGPL-3.0){{revision}}.</p>
-</footer>
+{{views}}</footer>
 </section>
 
 <section class="tool" id="sm">
@@ -148,7 +152,9 @@
 </fieldset>
 
 <button id="sm-calculate" type="submit">Calculate</button>
+<button id="sm-stop" type="submit" name="stop" value="1">Stop</button>
 <span id="sm-status" role="status"></span>
+<p class="hint"><b>Stop</b> ends the run of exactly these inputs and options, if it runs.</p>
 </form>
 
 <p class="hint" id="sm-examples"><b>Examples</b> (a click runs one):

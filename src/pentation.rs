@@ -46,7 +46,7 @@ use std::cell::RefCell;
 
 use rug::{float::Constant, float::Special, Complex, Float, Integer};
 
-use crate::{cnum, dispatch, fft, inverse, kneser, parabolic};
+use crate::{cnum, dispatch, fft, inverse, kneser, kneser_complex, parabolic};
 use cnum::DisplayFloat;
 
 /// Decimal digits beyond the requested ones with which a pentation is built.
@@ -982,6 +982,909 @@ impl Regular {
     }
 }
 
+/// The digits that the place of the fixed point costs, as `reserve` counts
+/// them for a real base: by the size of a complex base and of its logarithm.
+fn reserve_wide(base: &Complex, prec: u64) -> Result<u64, String> {
+    let size = cnum::abs(base, prec);
+    let rate = cnum::abs(&cnum::ln_complex(base, prec), prec);
+    if size.is_zero() || rate.is_zero() {
+        return Err(format!("pentation: {TOWER_ONLY}"));
+    }
+    let decade = Float::with_val_64(prec, 10).ln();
+    let far = size.ln() * 2u32 / &decade;
+    let near = -rate.ln() / decade;
+    far.max(&near)
+        .max(&Float::new_64(prec))
+        .ceil()
+        .to_integer()
+        .and_then(|digits| digits.to_u64())
+        .ok_or_else(|| "pentation: the base is too large or too close to 1".into())
+}
+
+/// The largest size among the numbers.
+fn largest(numbers: &[Complex], prec: u64) -> Float {
+    numbers.iter().fold(Float::new_64(prec), |most, number| {
+        most.max(&cnum::abs(number, prec))
+    })
+}
+
+/// The tetration `z -> b^^z` of a base that is not a real number above 1,
+/// with `Im b >= 0`, to `digits` digits: the function of the dispatcher,
+/// and its super-logarithm. A base whose two primary fixed points repel
+/// costs the dispatcher a solve of the two-sided theta mapping with every
+/// value; `adopt` makes that solve once and keeps it.
+struct Wide {
+    base: Complex,
+    prec: u64,
+    digits: u64,
+    solved: RefCell<Option<kneser_complex::ComplexKneserState>>,
+}
+
+impl Wide {
+    fn new(base: &Complex, prec: u64, digits: u64) -> Result<Wide, String> {
+        cnum::require_precision(prec, digits)?;
+        Ok(Wide {
+            base: Complex::with_val_64(prec, base),
+            prec,
+            digits,
+            solved: RefCell::new(None),
+        })
+    }
+
+    /// Solves the two-sided theta mapping of the base and keeps it for the
+    /// values, if it is the function of the dispatcher: the dispatcher
+    /// answers some bases outside the Shell-Thron region by regular
+    /// iteration at one fixed point, which is another function. The orbit
+    /// tells: each of its points is the super-logarithm of the one before,
+    /// so the tetration of the dispatcher takes it back there, and the
+    /// solve must do the same, to half of the digits (the two functions
+    /// differ in their first ones).
+    fn adopt(&self, orbit: &[Complex]) {
+        if cnum::cauchy_only() {
+            return;
+        }
+        let state = match kneser_complex::setup_complex_kneser(&self.base, self.prec, self.digits) {
+            Ok(state) => state,
+            Err(error) => {
+                report(|| format!("no theta mapping is kept ({error}): every value is dispatched"));
+                return;
+            }
+        };
+        self.solved.replace(Some(state));
+        let allowed = cnum::epsilon((self.digits / 2).max(1), self.prec);
+        let same = orbit.windows(2).take(2).all(|pair| {
+            let scale = cnum::abs(&pair[0], self.prec).max(&Float::with_val_64(self.prec, 1));
+            match self.value(&pair[1], true) {
+                Ok(value) => distance(&value, &pair[0], self.prec) <= scale * &allowed,
+                Err(_) => false,
+            }
+        });
+        if !same {
+            report(|| {
+                "the two-sided theta mapping is not the tetration that the dispatcher computes \
+                 for this base: every value is dispatched"
+                    .into()
+            });
+            self.solved.replace(None);
+        }
+    }
+
+    /// `b^^z`; without `relative` as `Tower::value`.
+    fn value(&self, z: &Complex, relative: bool) -> Result<Complex, String> {
+        if whole(z) || self.solved.borrow().is_none() {
+            let value = quietly(|| dispatch::tetrate(&self.base, z, self.prec, self.digits))?;
+            return Ok(Complex::with_val_64(self.prec, value));
+        }
+        loop {
+            let (value, lost, held) = {
+                let solved = self.solved.borrow();
+                let Some(state) = solved.as_ref() else {
+                    return Err("pentation: the theta mapping of the base is gone".into());
+                };
+                let (value, _, mut log_amplification) = state.evaluate(z)?;
+                let size = cnum::abs(&value, self.prec);
+                if !relative && size < 1 && log_amplification.is_finite() {
+                    log_amplification =
+                        (log_amplification + size.ln()).max(&Float::new_64(self.prec));
+                }
+                (value, digits_of(&log_amplification)?, state.digits)
+            };
+            let needed = self
+                .digits
+                .checked_add(lost)
+                .and_then(|sum| sum.checked_add(3))
+                .ok_or("pentation: the conditioning exceeds the supported precision count")?;
+            if needed <= held {
+                return Ok(Complex::with_val_64(self.prec, value));
+            }
+            report(|| format!("tetration refined to {} internal digits", needed + 3));
+            let refined = match self.solved.borrow().as_ref() {
+                Some(state) => state.refine(needed + 3)?,
+                None => return Err("pentation: the theta mapping of the base is gone".into()),
+            };
+            self.solved.replace(Some(refined));
+        }
+    }
+
+    /// `b^^z` at each of the points, none of them a whole number. Where the
+    /// dispatcher computes them, each is a computation of its own: they run
+    /// side by side in the multithreaded mode, to the same digits.
+    fn values(&self, points: &[Complex]) -> Result<Vec<Complex>, String> {
+        if self.solved.borrow().is_some() {
+            return points.iter().map(|point| self.value(point, true)).collect();
+        }
+        let (base, prec, digits) = (&self.base, self.prec, self.digits);
+        quietly(|| {
+            kneser::map_points(points, |point| {
+                dispatch::tetrate(base, point, prec, digits)
+                    .map(|value| Complex::with_val_64(prec, value))
+            })
+        })
+    }
+
+    /// The super-logarithm of `z`: a height at which `b^^z` is `z`.
+    fn height(&self, z: &Complex) -> Result<Complex, String> {
+        let height = quietly(|| inverse::slog(&self.base, z, self.prec, self.digits))?;
+        Ok(Complex::with_val_64(self.prec, height))
+    }
+}
+
+/// The steps that the backward orbit of -1 may take without making a
+/// smaller one than it has made.
+const STALL: usize = 32;
+
+/// The backward orbit `-1, slog(-1), slog(slog(-1)), ...` of the tower, up
+/// to where it is the geometric approach to a fixed point of `b^^z`: three
+/// steps in a row that shrink by one factor, the last of them `2^-12` of
+/// its place.
+fn descent(wide: &Wide) -> Result<Vec<Complex>, String> {
+    let prec = wide.prec;
+    let astray = |at: &Complex, why: &str| {
+        format!(
+            "pentation: the backward orbit of -1 under the super-logarithm reaches no fixed \
+             point of b^^z (at {}: {why}): this base has the tower of the whole heights only",
+            shown(at)
+        )
+    };
+    let mut points = vec![Complex::with_val_64(prec, (-1, 0))];
+    let mut steps: Vec<Float> = Vec::new();
+    let mut least: Option<(Float, usize)> = None;
+    loop {
+        let last = &points[points.len() - 1];
+        let next = wide.height(last).map_err(|error| astray(last, &error))?;
+        let step = distance(&next, last, prec);
+        if !step.is_finite() {
+            return Err(astray(last, "the step is not finite"));
+        }
+        if points.contains(&next) {
+            return Err(astray(&next, "it repeats"));
+        }
+        let place = cnum::abs(&next, prec).max(&Float::with_val_64(prec, 1));
+        let count = steps.len();
+        match &least {
+            Some((smallest, _)) if step >= *smallest => {
+                if least.as_ref().is_some_and(|(_, at)| count - at >= STALL) {
+                    return Err(astray(&next, "its steps do not shrink"));
+                }
+            }
+            _ => least = Some((step.clone(), count)),
+        }
+        points.push(next);
+        steps.push(step);
+        if let [.., a, b, c] = &steps[..] {
+            // c/b and b/a are below 1 and an eighth of themselves apart at most.
+            let square = Float::with_val_64(prec, b.square_ref());
+            let apart = Float::with_val_64(prec, c * a - &square).abs();
+            let steady = c < b && b < a && apart * 8u32 <= square;
+            if steady && *c <= place >> 12u32 {
+                return Ok(points);
+            }
+        }
+    }
+}
+
+/// The fixed point that the orbit approaches, and the factor by which its
+/// steps shrink. The geometric series of the last steps gives its place to
+/// a few digits; secant steps on `b^^z - z` give the others. They begin
+/// with the last point of the orbit, whose tetration is the point before
+/// it, and may not leave the place that the series gave: where the
+/// tetration is another function than the one that the super-logarithm
+/// inverted, they would.
+fn landing(wide: &Wide, orbit: &[Complex]) -> Result<(Complex, Complex), String> {
+    let prec = wide.prec;
+    let [.., z0, z1, z2] = orbit else {
+        return Err("pentation: the backward orbit of -1 is too short".into());
+    };
+    let before = Complex::with_val_64(prec, z1 - z0);
+    let last = Complex::with_val_64(prec, z2 - z1);
+    let ratio = Complex::with_val_64(prec, &last / &before);
+    let one = cnum::one(prec);
+    let rest = Complex::with_val_64(prec, &one - &ratio);
+    if !cnum::is_finite(&ratio) || cnum::is_zero(&ratio) || cnum::is_zero(&rest) {
+        return Err("pentation: the backward orbit of -1 has no rate of approach".into());
+    }
+    // z2 + last (r + r^2 + ...).
+    let tail = Complex::with_val_64(prec, &last * &ratio) / &rest;
+    let guess = Complex::with_val_64(prec, z2 + &tail);
+    let reach = cnum::abs(&tail, prec) * 4u32;
+    // b^^z - z has the slope 1/r - 1 at the fixed point.
+    let slope = Complex::with_val_64(prec, ratio.recip_ref()) - &one;
+    let lost = |why: String| {
+        format!(
+            "pentation: the backward orbit of -1 under the super-logarithm settles at {}, where \
+             b^^z has no fixed point ({why}): the tetration of this base is not the inverse of \
+             its super-logarithm there, and the base has the tower of the whole heights only",
+            shown(&guess)
+        )
+    };
+    let defect = |x: &Complex| -> Result<Complex, String> { Ok(wide.value(x, true)? - x) };
+    let floor = cnum::epsilon(wide.digits + 2, prec);
+    let enough = cnum::epsilon(wide.digits.saturating_sub(4).max(1), prec);
+    let mut earlier = (z2.clone(), Complex::with_val_64(prec, z1 - z2));
+    let mut x = guess.clone();
+    let mut g = defect(&x)?;
+    loop {
+        if cnum::is_zero(&g) {
+            return Ok((x, ratio));
+        }
+        let rise = Complex::with_val_64(prec, &g - &earlier.1);
+        let step = if cnum::is_zero(&rise) {
+            Complex::with_val_64(prec, &g / &slope)
+        } else {
+            Complex::with_val_64(prec, &x - &earlier.0) * &g / rise
+        };
+        let next = Complex::with_val_64(prec, &x - &step);
+        let size = cnum::abs(&step, prec);
+        if !size.is_finite() || distance(&next, &guess, prec) > reach {
+            return Err(lost(format!(
+                "b^^z - z is {:.3e} there",
+                DisplayFloat(&cnum::abs(&g, prec))
+            )));
+        }
+        let place = cnum::abs(&next, prec).max(&Float::with_val_64(prec, 1));
+        if size <= Float::with_val_64(prec, &place * &floor) {
+            return Ok((next, ratio));
+        }
+        let image = defect(&next)?;
+        if cnum::abs(&image, prec) >= cnum::abs(&g, prec) {
+            // The steps have come to the accuracy of the tetration, or to nothing.
+            if cnum::abs(&g, prec) <= place * enough {
+                return Ok((x, ratio));
+            }
+            return Err(lost(format!(
+                "b^^z - z stays at {:.3e}",
+                DisplayFloat(&cnum::abs(&g, prec))
+            )));
+        }
+        earlier = (
+            std::mem::replace(&mut x, next),
+            std::mem::replace(&mut g, image),
+        );
+    }
+}
+
+/// The terms of the Taylor series of `b^^z` at `centre` on the circle of
+/// the radius `radius`, from `count` values there: the entry `k` is the
+/// coefficient of the order `k` times `radius^k`, where the function is
+/// analytic within the circle and the terms from the order `count` on are
+/// nothing.
+fn terms(
+    wide: &Wide,
+    centre: &Complex,
+    radius: &Float,
+    count: usize,
+) -> Result<Vec<Complex>, String> {
+    let prec = wide.prec;
+    cnum::check_complex_storage(count as u128, prec)?;
+    let pi = Float::with_val_64(prec, Constant::Pi);
+    let points: Vec<Complex> = (0..count)
+        .map(|j| {
+            let angle =
+                Float::with_val_64(prec, &pi * 2u32) * Integer::from(j) / Integer::from(count);
+            let (sin, cos) = angle.sin_cos(Float::new_64(prec));
+            let offset = Complex::with_val_64(prec, (cos * radius, sin * radius));
+            Complex::with_val_64(prec, centre + &offset)
+        })
+        .collect();
+    let mut samples = wide.values(&points)?;
+    fft::fft(&mut samples, prec, false);
+    let scale = Float::with_val_64(prec, 1) / Integer::from(count);
+    for sample in &mut samples {
+        *sample *= &scale;
+    }
+    Ok(samples)
+}
+
+/// The circles that are tried around the fixed point of a base: each half
+/// of the one before.
+const CIRCLES: u32 = 24;
+
+/// The Taylor coefficients of `b^^z` at its fixed point `centre`, and the
+/// radius of the circle whose values gave them. Where the singular points
+/// and the cuts of the tetration of a complex base lie is not known
+/// beforehand; 16 values on a circle show them. Where the function is
+/// analytic far beyond the circle its terms fall fast, and the upper half
+/// of the 16 is below `3^-5` of the first ones: that takes a factor of
+/// 0.46 an order or less. With a singular point closer, or a cut through
+/// the circle, it is not, and the circle is halved. On half of a circle
+/// that passed, the terms fall by 0.23 an order or faster, more than two
+/// bits: `prec/2 + 16` points leave what they fold onto the lower orders
+/// below the precision, and the last eighth of the terms has to be down
+/// at the accuracy of the values.
+fn taylor_wide(wide: &Wide, centre: &Complex) -> Result<(Vec<Complex>, Float), String> {
+    let prec = wide.prec;
+    let unfit = |why: &str| {
+        format!(
+            "pentation: b^^z is not analytic around its fixed point {} ({why}): this base has \
+             no regular iteration there, only the tower of the whole heights",
+            shown(centre)
+        )
+    };
+    // The logarithmic singular point of a tetration at the height -2.
+    let mut radius = distance(centre, &Complex::with_val_64(prec, (-2, 0)), prec) / 4u32;
+    let mut tried = 0u32;
+    loop {
+        if radius.is_zero() || !radius.is_finite() {
+            return Err(unfit("it is the singular height -2"));
+        }
+        let probe = terms(wide, centre, &radius, 16)?;
+        let head = largest(&probe[1..4], prec);
+        if head.is_zero() {
+            return Err(unfit("the tetration is constant there"));
+        }
+        if largest(&probe[8..], prec) * 243u32 <= head {
+            break;
+        }
+        tried += 1;
+        if tried == CIRCLES {
+            return Err(unfit(
+                "a cut or a singular point of this tetration lies at it",
+            ));
+        }
+        radius /= 2u32;
+    }
+    radius /= 2u32;
+    let count = usize::try_from(prec / 2 + 16)
+        .ok()
+        .and_then(usize::checked_next_power_of_two)
+        .ok_or("pentation: the precision is not addressable")?;
+    let found = terms(wide, centre, &radius, count)?;
+    let size = largest(&found[..4], prec);
+    let end = largest(&found[count - count / 8..], prec);
+    if end > size * cnum::epsilon(wide.digits.saturating_sub(3).max(1), prec) {
+        return Err(unfit(
+            "its Taylor series does not converge as 16 values promised",
+        ));
+    }
+    report(|| {
+        format!(
+            "Taylor series at the fixed point from {count} values on the circle of the radius \
+             {:.6e} ({tried} circles halved)",
+            DisplayFloat(&radius)
+        )
+    });
+    let mut scale = Float::with_val_64(prec, 1);
+    let mut coefficients = Vec::with_capacity(count);
+    for term in &found {
+        coefficients.push(Complex::with_val_64(prec, term * &scale));
+        scale /= &radius;
+    }
+    Ok((coefficients, radius))
+}
+
+/// `poincare` with complex coefficients.
+fn poincare_wide(taylor: &[Complex], disk: &Float, prec: u64) -> Result<Vec<Complex>, String> {
+    let lambda = &taylor[1];
+    let bits = usize::try_from(prec).map_err(|_| "pentation: the precision is not addressable")?;
+    let small = Float::with_val_64(prec, disk) >> (bits + 16);
+    let mut series = vec![Complex::new_64(prec), cnum::one(prec)];
+    // powers[k - 2][n - k] is the coefficient of w^n in (P - L)^k.
+    let mut powers: Vec<Vec<Complex>> = Vec::new();
+    let mut scale = Float::with_val_64(prec, disk);
+    let mut multiplier = lambda.clone();
+    let mut below = 0u32;
+    for n in 2..taylor.len() {
+        powers.push(Vec::new());
+        let mut sum = Complex::new_64(prec);
+        for k in 2..=n {
+            let mut entry = Complex::new_64(prec);
+            for i in k - 1..n {
+                let lower = if k == 2 {
+                    &series[i]
+                } else {
+                    &powers[k - 3][i + 1 - k]
+                };
+                entry += Complex::with_val_64(prec, lower * &series[n - i]);
+            }
+            sum += Complex::with_val_64(prec, &taylor[k] * &entry);
+            powers[k - 2].push(entry);
+        }
+        multiplier *= lambda;
+        scale *= disk;
+        let coefficient = sum / Complex::with_val_64(prec, &multiplier - lambda);
+        if !cnum::is_finite(&coefficient) {
+            return Err("pentation: the series at the fixed point is not finite".into());
+        }
+        let term = cnum::abs(&coefficient, prec) * &scale;
+        series.push(coefficient);
+        below = if term <= small { below + 1 } else { 0 };
+        if below == 2 {
+            break;
+        }
+    }
+    Ok(series)
+}
+
+/// The regular iteration of `z -> b^^z` for a base that is not a real
+/// number above 1: `Regular` with complex numbers, at the fixed point that
+/// the tower itself leads to. The backward orbit `1, 0, -1, slog(-1), ...`
+/// of the whole heights falls into a fixed point `L` of `b^^z` that repels
+/// (for a real base above 1 it is the real one between -2 and -1), and the
+/// pentation is `P(c lambda^h)` again: `P` the Poincare function of `L`,
+/// `lambda = (d/dz) b^^z` there, `lambda^h` by the principal logarithm of
+/// `lambda`, and `c` with `P(c) = 1` on that orbit. The tetration and its
+/// super-logarithm are those of this crate, with their branches.
+struct Orbital {
+    wide: Wide,
+    prec: u64,
+    digits: u64,
+    /// The fixed point `L`.
+    fixed: Complex,
+    lambda: Complex,
+    /// The principal `Log lambda`.
+    rate: Complex,
+    /// `p_1 = 1, p_2, ...`; the entry 0 is not used.
+    series: Vec<Complex>,
+    /// The radius up to which the series is used.
+    disk: Float,
+    /// `c`: `P(c) = 1`.
+    unit: Complex,
+    /// As `Regular::unit_loss`.
+    unit_loss: Float,
+}
+
+impl Orbital {
+    fn new(base: &Complex, prec: u64, digits: u64) -> Result<Orbital, String> {
+        let spare = reserve_wide(base, prec)?;
+        let placed = digits
+            .checked_add(spare)
+            .ok_or("pentation: precision count overflow")?;
+        let prec = prec.max(cnum::checked_digits_to_bits(placed)?);
+        let wide = Wide::new(base, prec, digits)?;
+        let orbit = descent(&wide)?;
+        wide.adopt(&orbit);
+        let (fixed, ratio) = landing(&wide, &orbit)?;
+        let (taylor, radius) = taylor_wide(&wide, &fixed)?;
+        let lambda = taylor[1].clone();
+        let size = cnum::abs(&lambda, prec);
+        if !(size.is_finite() && size > 1) {
+            return Err(format!(
+                "pentation: the fixed point {} of b^^z does not repel (the slope there has the \
+                 size {:.6})",
+                shown(&fixed),
+                DisplayFloat(&size)
+            ));
+        }
+        // The orbit came in by the factor 1/lambda.
+        let turned = Complex::with_val_64(prec, &lambda * &ratio) - 1u32;
+        if cnum::abs(&turned, prec) * 2u32 > 1 {
+            return Err(format!(
+                "pentation: the backward orbit of -1 does not come to the fixed point {} of b^^z \
+                 at the rate of its slope",
+                shown(&fixed)
+            ));
+        }
+        // The series of P reaches lambda times as far, or nearly.
+        let disk = Float::with_val_64(prec, &size * &radius) / 2u32;
+        let series = poincare_wide(&taylor, &disk, prec)?;
+        report(|| {
+            format!(
+                "base {}: fixed point {}, multiplier {}, {} Taylor coefficients, {} terms of the \
+                 Poincare series",
+                shown(base),
+                shown(&fixed),
+                shown(&lambda),
+                taylor.len(),
+                series.len() - 1
+            )
+        });
+        let mut state = Orbital {
+            wide,
+            prec,
+            digits,
+            fixed,
+            rate: cnum::ln_complex(&lambda, prec),
+            lambda,
+            series,
+            disk,
+            unit: cnum::one(prec),
+            unit_loss: Float::new_64(prec),
+        };
+        state.settle()?;
+        state.normalize()?;
+        Ok(state)
+    }
+
+    fn tolerance(&self, margin: u64) -> Float {
+        cnum::epsilon(self.digits.saturating_sub(margin).max(1), self.prec)
+    }
+
+    /// `P(w)` and `P'(w)`.
+    fn poincare(&self, w: &Complex) -> (Complex, Complex) {
+        let prec = self.prec;
+        let mut value = Complex::new_64(prec);
+        let mut slope = Complex::new_64(prec);
+        for coefficient in self.series[1..].iter().rev() {
+            slope = Complex::with_val_64(prec, &slope * w) + &value;
+            value = Complex::with_val_64(prec, &value * w) + coefficient;
+        }
+        let slope = Complex::with_val_64(prec, &slope * w) + &value;
+        let value = Complex::with_val_64(prec, &value * w) + &self.fixed;
+        (value, slope)
+    }
+
+    /// The largest defect of `P(lambda w) = b^^P(w)` at eight points of the
+    /// circle that `lambda` takes onto the rim of the disk.
+    fn defect(&self) -> Result<Float, String> {
+        let prec = self.prec;
+        let pi = Float::with_val_64(prec, Constant::Pi);
+        let inner = Float::with_val_64(prec, &self.disk / cnum::abs(&self.lambda, prec));
+        let mut worst = Float::new_64(prec);
+        for j in 0..8u32 {
+            let angle = Float::with_val_64(prec, &pi * (2 * j + 1)) / 16u32;
+            let (sin, cos) = angle.sin_cos(Float::new_64(prec));
+            let w = Complex::with_val_64(prec, (cos * &inner, sin * &inner));
+            let (below, _) = self.poincare(&w);
+            let (above, _) = self.poincare(&Complex::with_val_64(prec, &w * &self.lambda));
+            let image = self.wide.value(&below, true)?;
+            worst = worst.max(&distance(&above, &image, prec));
+        }
+        Ok(worst)
+    }
+
+    /// Accepts the series by its defect, on a smaller disk where the first
+    /// one leaves too much.
+    fn settle(&mut self) -> Result<(), String> {
+        let allowed = self.tolerance(2) * 2u32;
+        let mut last: Option<Float> = None;
+        loop {
+            let defect = self.defect()?;
+            report(|| {
+                format!(
+                    "series defect {:.3e} on the disk {:.6e} (allowed {:.3e})",
+                    DisplayFloat(&defect),
+                    DisplayFloat(&self.disk),
+                    DisplayFloat(&allowed)
+                )
+            });
+            if defect <= allowed {
+                return Ok(());
+            }
+            // A defect that half the radius does not halve is not one of the series.
+            if !defect.is_finite()
+                || last
+                    .as_ref()
+                    .is_some_and(|last| defect.clone() * 2u32 > *last)
+            {
+                return Err(format!(
+                    "pentation: the series at the fixed point {} of b^^z keeps the defect {:.3e} \
+                     (allowed {:.3e})",
+                    shown(&self.fixed),
+                    DisplayFloat(&defect),
+                    DisplayFloat(&allowed)
+                ));
+            }
+            last = Some(defect);
+            self.disk /= 2u32;
+        }
+    }
+
+    /// The `w` in the disk with `P(w) = y`, for a `y` half a disk from `L`.
+    fn invert(&self, y: &Complex) -> Result<Complex, String> {
+        let prec = self.prec;
+        let mut w = Complex::with_val_64(prec, y - &self.fixed);
+        let mut last: Option<Float> = None;
+        loop {
+            let (value, slope) = self.poincare(&w);
+            if cnum::is_zero(&slope) {
+                return Err("pentation: the series at the fixed point is not one-to-one".into());
+            }
+            let step = Complex::with_val_64(prec, &value - y) / slope;
+            let size = cnum::abs(&step, prec);
+            if size.is_zero() || last.as_ref().is_some_and(|last| size >= *last) {
+                return Ok(w);
+            }
+            w -= step;
+            if cnum::abs(&w, prec) > self.disk {
+                return Err("pentation: the series at the fixed point is not one-to-one".into());
+            }
+            last = Some(size);
+        }
+    }
+
+    /// As `Regular::coordinate`: the backward orbit of `z` under the
+    /// super-logarithm into the disk. The series takes a value at more
+    /// than one point of its disk, and each of them would be a coordinate:
+    /// the one of the orbit is where the next step of the orbit is the
+    /// step of the series, `slog(P(t)) = P(t / lambda)`. Near the fixed
+    /// point that holds, the super-logarithm being the inverse of `b^^z`
+    /// that fixes it; the orbit is followed until it does.
+    fn coordinate(&self, z: &Complex) -> Result<(Complex, Integer, Float), String> {
+        let prec = self.prec;
+        let near = Float::with_val_64(prec, &self.disk / 2u32);
+        let same = cnum::epsilon((self.digits / 2).max(1), prec);
+        let one = Float::with_val_64(prec, 1);
+        let mut y = Complex::with_val_64(prec, z);
+        let mut steps = Integer::new();
+        let mut off = distance(&y, &self.fixed, prec);
+        let mut least = off.clone();
+        let mut astray = 0u32;
+        loop {
+            if off.is_zero() {
+                return Err(format!(
+                    "pentation: the value is the fixed point {} of b^^z, which b^^^h approaches \
+                     as the height falls and never takes",
+                    shown(&self.fixed)
+                ));
+            }
+            let next = self
+                .wide
+                .height(&y)
+                .map_err(|error| format!("pentation: backward orbit: {error}"))?;
+            if off <= near {
+                if let Ok(t) = self.invert(&y) {
+                    let lower = Complex::with_val_64(prec, &t / &self.lambda);
+                    let (expected, _) = self.poincare(&lower);
+                    let scale = cnum::abs(&next, prec).max(&one);
+                    if !cnum::is_zero(&t) && distance(&next, &expected, prec) <= scale * &same {
+                        let scale = cnum::abs(&y, prec).max(&one);
+                        let loss = (scale / cnum::abs(&t, prec)).ln().max(&Float::new_64(prec));
+                        return Ok((t, steps, loss));
+                    }
+                }
+            }
+            let closer = distance(&next, &self.fixed, prec);
+            if closer < least {
+                least = closer.clone();
+                astray = 0;
+            } else {
+                astray += 1;
+            }
+            if !closer.is_finite() || astray > PATIENCE {
+                return Err(format!(
+                    "pentation: no height found: the backward orbit of the value under the \
+                     super-logarithm does not come to the fixed point {} of b^^z (it stays at {})",
+                    shown(&self.fixed),
+                    shown(&y)
+                ));
+            }
+            y = next;
+            off = closer;
+            steps += 1;
+        }
+    }
+
+    /// `c` from the backward orbit of `-1`, two steps below 1; the height
+    /// `-2` must then give `-1` back through the evaluation of the values.
+    fn normalize(&mut self) -> Result<(), String> {
+        let prec = self.prec;
+        let minus_one = Complex::with_val_64(prec, (-1, 0));
+        let (t, steps, loss) = self.coordinate(&minus_one)?;
+        let count = Float::with_val_64(prec, steps + 2u32);
+        let power = cnum::checked_exp(&Complex::with_val_64(prec, &self.rate * &count), prec)?;
+        self.unit = t * power;
+        self.unit_loss = loss;
+        if !cnum::is_finite(&self.unit) || cnum::is_zero(&self.unit) {
+            return Err("pentation: the normalization is not a number".into());
+        }
+        let (value, log_amplification) = self.value(&Complex::with_val_64(prec, (-2, 0)))?;
+        let defect = distance(&value, &minus_one, prec);
+        let allowed = self.tolerance(3) * log_amplification.exp();
+        report(|| {
+            format!(
+                "c = {}; the height -2 gives -1 within {:.3e} (allowed {:.3e})",
+                shown(&self.unit),
+                DisplayFloat(&defect),
+                DisplayFloat(&allowed)
+            )
+        });
+        if !defect.is_finite() || defect > allowed {
+            return Err(format!(
+                "pentation: the normalization fails: the height -2 gives -1 only within {:.3e} \
+                 (allowed {:.3e})",
+                DisplayFloat(&defect),
+                DisplayFloat(&allowed)
+            ));
+        }
+        Ok(())
+    }
+
+    /// As `Regular::value`.
+    fn value(&self, h: &Complex) -> Result<(Complex, Float), String> {
+        let prec = self.prec;
+        let zero = Float::new_64(prec);
+        // |c lambda^h| against the disk: the tetrations left after the series.
+        let turned = Complex::with_val_64(prec, &self.rate * h);
+        let reach = Float::with_val_64(prec, turned.real()) + cnum::abs(&self.unit, prec).ln()
+            - self.disk.clone().ln();
+        let steps = if reach > 0 {
+            (reach / self.rate.real())
+                .ceil()
+                .to_integer()
+                .ok_or("pentation: the height is not finite")?
+        } else {
+            Integer::new()
+        };
+        let exact = prec.max(h.real().prec_64()).max(h.imag().prec_64());
+        let lowered = Complex::with_val_64(
+            exact,
+            (Float::with_val_64(exact, h.real() - &steps), h.imag()),
+        );
+        let exponent = Complex::with_val_64(prec, &lowered * &self.rate);
+        // Below the range of the numbers the series is its first term.
+        let w = match cnum::exp_or_vanishing(&exponent, prec)? {
+            Some(power) => power * &self.unit,
+            None => Complex::new_64(prec),
+        };
+        let (start, slope) = self.poincare(&w);
+        // A relative error of w in the relative error of P(w), and that of w:
+        // the height times ln lambda, and the error of c.
+        let turn = cnum::abs(&exponent, prec) + 1u32;
+        let lever = cnum::abs(&Complex::with_val_64(prec, &w * slope), prec)
+            / cnum::abs(&start, prec).max(&Float::with_val_64(prec, 1));
+        let entry = if lever.is_zero() {
+            Float::with_val_64(prec, Special::NegInfinity)
+        } else {
+            lever.ln() + (turn + self.unit_loss.clone().exp()).ln()
+        };
+        let tetrate =
+            |z: &Complex, last: bool| -> Result<Complex, String> { self.wide.value(z, last) };
+        let climbed = climb(&tetrate, &start, &steps, false, prec)?;
+        let through = Float::with_val_64(prec, &entry + &climbed.from_start);
+        let log_amplification =
+            climbed.worst.max(&through).max(&zero) + Float::with_val_64(prec, 2).ln();
+        Ok((climbed.value, log_amplification))
+    }
+
+    /// As `Regular::height`: one of the heights of `z`, the one that the
+    /// backward orbit gives. `lambda^h` has the period `2 pi i / Log lambda`
+    /// in `h`, which is not on the imaginary axis as it is for a real base
+    /// above 1: of the heights that differ by whole periods, the answer is
+    /// the one beside the real axis. With `xi = h Log lambda` and `n` the
+    /// whole number nearest to `Re xi / Re Log lambda`, that is the one
+    /// whose `Im xi - n Im Log lambda` lies in `(-pi, pi]`: every real
+    /// height is such a one, so a real height is found again as itself.
+    fn height(&self, z: &Complex) -> Result<(Complex, Float), String> {
+        let prec = self.prec;
+        let (t, steps, loss) = self.coordinate(z)?;
+        // t lambda^steps = c lambda^h.
+        let ratio = Complex::with_val_64(prec, &t / &self.unit);
+        let mut height = cnum::ln_complex(&ratio, prec) / &self.rate;
+        *height.mut_real() += &steps;
+        let turned = Complex::with_val_64(prec, &height * &self.rate);
+        let whole = Float::with_val_64(prec, turned.real() / self.rate.real()).round();
+        let angle = Float::with_val_64(prec, turned.imag() - whole * self.rate.imag());
+        let pi = Float::with_val_64(prec, Constant::Pi);
+        let circle = Float::with_val_64(prec, &pi * 2u32);
+        let turns = ((angle - pi) / &circle).ceil();
+        if !turns.is_zero() {
+            let period = Complex::with_val_64(prec, (Float::new_64(prec), circle)) / &self.rate;
+            height -= period * turns;
+        }
+        let size = cnum::abs(&height, prec);
+        if size.is_zero() {
+            return Ok((height, Float::new_64(prec)));
+        }
+        let errors = loss.exp() + self.unit_loss.clone().exp();
+        let log_loss = (errors / (size * cnum::abs(&self.rate, prec)))
+            .ln()
+            .max(&Float::new_64(prec));
+        Ok((height, log_loss))
+    }
+
+    /// As `Regular::verify`.
+    fn verify(&self, x: &Complex, target: &Complex, digits: u64, name: &str) -> Result<(), String> {
+        let prec = self.prec;
+        let (image, log_amplification) = self.value(x)?;
+        let error = distance(&image, target, prec);
+        let last = cnum::epsilon(digits, prec);
+        let moved = Complex::with_val_64(prec, x * (last.clone() + 1u32));
+        let response = match self.value(&moved) {
+            Ok((other, _)) => distance(&other, &image, prec),
+            Err(_) => Float::new_64(prec),
+        };
+        let scale = cnum::abs(target, prec).max(&cnum::abs(&image, prec));
+        let allowed = response * 16u32 + scale * self.tolerance(3) * log_amplification.exp();
+        if !error.is_finite() || error > allowed {
+            return Err(format!(
+                "{name}: verification failed: the pentation of the result differs from the value \
+                 by {:.3e} (allowed {:.3e})",
+                DisplayFloat(&error),
+                DisplayFloat(&allowed)
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The conjugate of a number, with its precision.
+fn mirrored(z: &Complex) -> Complex {
+    Complex::with_val_64(z.real().prec_64().max(z.imag().prec_64()), z.conj_ref())
+}
+
+/// Whether a base lies below the real axis: its pentation is the mirror
+/// image of that of its conjugate, as its tetration is.
+fn lower(b: &Complex) -> bool {
+    !b.imag().is_zero() && b.imag().is_sign_negative()
+}
+
+/// `b^^^h` for a base that is not a real number above 1, at a height that
+/// is not one of the tower.
+fn pentate_wide(b: &Complex, h: &Complex, prec: u64, digits: u64) -> Result<Complex, String> {
+    if lower(b) {
+        return pentate_wide(&mirrored(b), &mirrored(h), prec, digits)
+            .map(|value| mirrored(&value));
+    }
+    let spare = reserve_wide(b, prec)?;
+    let mut work = digits
+        .checked_add(GUARD_DIGITS)
+        .and_then(|sum| sum.checked_add(spare))
+        .ok_or("pentation: precision count overflow")?;
+    loop {
+        let bits = prec.max(cnum::checked_digits_to_bits(work)?);
+        let state = Orbital::new(&Complex::with_val_64(bits, b), bits, work)?;
+        let (value, log_amplification) = state.value(&Complex::with_val_64(bits, h))?;
+        if !cnum::is_finite(&value) {
+            return Err("pentation produced a non-finite result".into());
+        }
+        let lost = digits_of(&log_amplification)?;
+        match more_digits(digits, lost, work)? {
+            None => {
+                return Ok(Complex::with_val_64(
+                    output_precision(prec, digits, lost)?,
+                    value,
+                ))
+            }
+            Some(next) => {
+                report(|| format!("conditioning: {lost} digits; building with {next}"));
+                work = next;
+            }
+        }
+    }
+}
+
+/// The penta-logarithm for a base that is not a real number above 1.
+fn plog_wide(b: &Complex, z: &Complex, prec: u64, digits: u64) -> Result<Complex, String> {
+    if lower(b) {
+        return plog_wide(&mirrored(b), &mirrored(z), prec, digits).map(|height| mirrored(&height));
+    }
+    let spare = reserve_wide(b, prec)?;
+    let mut work = digits
+        .checked_add(GUARD_DIGITS)
+        .and_then(|sum| sum.checked_add(spare))
+        .ok_or("penta-logarithm: precision count overflow")?;
+    loop {
+        let bits = prec.max(cnum::checked_digits_to_bits(work)?);
+        let state = Orbital::new(&Complex::with_val_64(bits, b), bits, work)?;
+        let target = Complex::with_val_64(bits, z);
+        let (height, log_loss) = state.height(&target)?;
+        let lost = digits_of(&log_loss)?;
+        match more_digits(digits, lost, work)? {
+            None => {
+                state.verify(&height, &target, digits, "penta-logarithm")?;
+                return Ok(Complex::with_val_64(
+                    output_precision(prec, digits, lost)?,
+                    height,
+                ));
+            }
+            Some(next) => {
+                report(|| format!("plog conditioning: {lost} digits; building with {next}"));
+                work = next;
+            }
+        }
+    }
+}
+
 /// `b^^^n` for a whole `n >= -2`: `-1`, `0`, `1`, `b`, and then tetrations
 /// of the base, each on top of the last.
 fn tower(b: &Complex, n: &Integer, prec: u64, digits: u64) -> Result<Complex, String> {
@@ -1044,8 +1947,8 @@ fn check(prec: u64, digits: u64, numbers: [&Complex; 2]) -> Result<(), String> {
     Ok(())
 }
 
-const REAL_BASES: &str = "at heights other than the whole numbers from -2 on, pentation is the \
-     regular iteration of b^^x at its real fixed point: it takes a real base above 1";
+const TOWER_ONLY: &str = "the bases 0 and 1 have the tower of the whole heights only: their \
+     tetration has no other heights to iterate";
 
 /// `b^^^h` to `digits` digits with inputs of `prec` bits. The value carries
 /// more bits where the inputs had to be read with more.
@@ -1059,7 +1962,7 @@ pub fn pentate(b: &Complex, h: &Complex, prec: u64, digits: u64) -> Result<Compl
         return tower(b, &n, prec, digits);
     }
     let Some(base) = real_base(b) else {
-        return Err(format!("pentation: {REAL_BASES}"));
+        return pentate_wide(b, h, prec, digits);
     };
     let mut work = first_digits(base, digits)?;
     loop {
@@ -1088,9 +1991,9 @@ pub fn pentate(b: &Complex, h: &Complex, prec: u64, digits: u64) -> Result<Compl
 /// The penta-logarithm: a height `h` with `b^^^h = z`.
 pub fn plog(b: &Complex, z: &Complex, prec: u64, digits: u64) -> Result<Complex, String> {
     check(prec, digits, [b, z])?;
-    let Some(base) = real_base(b) else {
-        return Err(format!("penta-logarithm: {REAL_BASES}"));
-    };
+    if cnum::is_zero(b) || cnum::is_one(b) {
+        return Err(format!("penta-logarithm: {TOWER_ONLY}"));
+    }
     // The values of the tower.
     let exact = [(1, 0), (0, -1), (-1, -2)]
         .iter()
@@ -1099,6 +2002,9 @@ pub fn plog(b: &Complex, z: &Complex, prec: u64, digits: u64) -> Result<Complex,
     if let Some(height) = exact.or((z == b).then_some(1)) {
         return Ok(Complex::with_val_64(prec, (height, 0)));
     }
+    let Some(base) = real_base(b) else {
+        return plog_wide(b, z, prec, digits);
+    };
     let mut work = first_digits(base, digits)?;
     loop {
         let bits = prec.max(cnum::checked_digits_to_bits(work)?);
@@ -1225,8 +2131,259 @@ fn proot_parabolic(z: &Float, h: &Float, prec: u64, digits: u64) -> Result<Optio
     }
 }
 
-/// The penta-root: the real base `b > 1` with `b^^^h = z`, for a real value
-/// above 1 and a real height above 0.
+/// The steps of the search for a complex penta-root, and the halvings of
+/// a step that brings the pentation no nearer to the value.
+const SEARCH: (u32, u32) = (64, 10);
+
+/// Digits of the pentations that locate a complex penta-root, before those
+/// of the run refine it: the pentation of a complex base is slow, and the
+/// first steps need no more.
+const COARSE: u64 = 8;
+
+/// The search for a complex penta-root: `ln b`, the pentation there less the
+/// value, and what makes the pentations.
+struct Search<'a> {
+    value: &'a Complex,
+    height: &'a Complex,
+    bits: u64,
+}
+
+impl Search<'_> {
+    /// `b^^^h - z` for `b = e^rate`, with pentations of `digits` digits. A
+    /// real rate is a real base, whose pentation is the one of the real
+    /// bases.
+    fn defect(&self, rate: &Complex, digits: u64) -> Result<Complex, String> {
+        let bits = self.bits;
+        let base = if rate.imag().is_zero() {
+            real(&Float::with_val_64(bits, rate.real().exp_ref()), bits)
+        } else {
+            cnum::checked_exp(rate, bits)?
+        };
+        let image = pentate(
+            &base,
+            &Complex::with_val_64(bits, self.height),
+            bits,
+            digits,
+        )?;
+        Ok(Complex::with_val_64(bits, &image - self.value))
+    }
+
+    /// The step from `rate`, where the defect is `defect`: halved until the
+    /// defect at its end is smaller. `Err`: no part of it makes it smaller,
+    /// with what the last base without a pentation said, if there was one.
+    fn advance(
+        &self,
+        rate: &Complex,
+        defect: &Complex,
+        step: &Complex,
+        digits: u64,
+    ) -> Result<(Complex, Complex), Option<String>> {
+        let bits = self.bits;
+        let size = cnum::abs(defect, bits);
+        let mut step = step.clone();
+        let mut failure: Option<String> = None;
+        for _ in 0..=SEARCH.1 {
+            let next = Complex::with_val_64(bits, rate - &step);
+            if next == *rate {
+                break;
+            }
+            match self.defect(&next, digits) {
+                Ok(found) if cnum::abs(&found, bits) < size => return Ok((next, found)),
+                Ok(_) => {}
+                Err(error) => {
+                    report(|| format!("proot: no pentation at ln b = {}: {error}", shown(&next)));
+                    failure = Some(error);
+                }
+            }
+            step /= 2u32;
+        }
+        Err(failure)
+    }
+}
+
+/// The penta-root of a complex value, or at a complex height: a base `b`
+/// with `b^^^h = z`, found by secant steps on `ln b`. They begin at the
+/// real base whose pentation at the height `Re h` is `|z|`, with the step
+/// of Newton that the real bases next to it give: the pentation of the
+/// complex bases next to a real one above 1 continues that of the real
+/// bases. The equation has more than one solution. The one that the steps
+/// arrive at is the answer, once its pentation is the value again; where
+/// they arrive at none, that is an error.
+fn proot_wide(z: &Complex, h: &Complex, prec: u64, digits: u64) -> Result<Complex, String> {
+    let size = cnum::abs(z, prec);
+    if !(size > 1 && *h.real() > 0) {
+        return Err(
+            "penta-root: takes a real value above 1 and a real height above 0, or a complex \
+             value of a size above 1 and a complex height with a real part above 0, one of \
+             them not real (the base is searched from the real base of that size at that \
+             real part; with the height 1 it is the value itself)"
+                .into(),
+        );
+    }
+    let overflow = "penta-root: precision count overflow";
+    let coarse = COARSE.min(digits);
+    let seed = proot(&real(&size, prec), &real(h.real(), prec), prec, coarse)?;
+    let mut work = digits.checked_add(GUARD_DIGITS).ok_or(overflow)?;
+    let mut bits = prec.max(cnum::checked_digits_to_bits(work)?);
+    let mut rate = real(&Float::with_val_64(bits, seed.real().ln_ref()), bits);
+    report(|| {
+        format!(
+            "proot: searching from the real base {} of the size {:.6} at the height {:.6}",
+            shown(&seed),
+            DisplayFloat(&size),
+            DisplayFloat(h.real())
+        )
+    });
+    // The slope of the pentation in ln b, from the real bases beside the seed.
+    let (mut defect, mut slope) = {
+        let search = Search {
+            value: z,
+            height: h,
+            bits,
+        };
+        let defect = search.defect(&rate, coarse)?;
+        let nudge = Float::with_val_64(bits, rate.real() >> 10u32);
+        let beside = Complex::with_val_64(bits, &rate + &nudge);
+        let other = search.defect(&beside, coarse)?;
+        let slope = Complex::with_val_64(bits, &other - &defect) / nudge;
+        (defect, slope)
+    };
+    let lost_way = |rate: &Complex, defect: &Complex, failure: Option<String>| {
+        format!(
+            "penta-root: no base found: the search from the real base {} ended at ln b = {}, \
+             where the pentation is still {:.3e} from the value and no step brings it nearer{}",
+            shown(&seed),
+            shown(rate),
+            DisplayFloat(&cnum::abs(defect, prec)),
+            failure.map_or(String::new(), |error| format!(
+                " (a base on the way has no pentation: {error})"
+            ))
+        )
+    };
+    let mut fine = false;
+    let mut steps = 0u32;
+    loop {
+        let search = Search {
+            value: z,
+            height: h,
+            bits,
+        };
+        let asked = if fine { work } else { coarse };
+        // One unit in the last digit of the base; the coarse pentations tell
+        // two digits fewer than they have.
+        let last = cnum::epsilon(if fine { digits + 1 } else { coarse.max(3) - 2 }, bits);
+        // What the pentations of this stage cannot tell from the value.
+        let noise = Float::with_val_64(bits, &size * cnum::epsilon(asked.max(2) - 1, bits));
+        let mut before: Option<Float> = None;
+        loop {
+            if cnum::is_zero(&defect) {
+                break;
+            }
+            if !cnum::is_finite(&slope) || cnum::is_zero(&slope) {
+                return Err(lost_way(&rate, &defect, None));
+            }
+            let step = Complex::with_val_64(bits, &defect / &slope);
+            let length = cnum::abs(&step, bits);
+            // Secant steps shrink ever faster: the one after this one is at
+            // most this one times the ratio of the last two. A step that
+            // ends the stage needs no pentation: the next stage, or the
+            // verification, makes it.
+            let ends = length <= last
+                || before.as_ref().is_some_and(|before| {
+                    length < *before
+                        && Float::with_val_64(bits, &length * &length) <= last.clone() * before
+                });
+            if ends {
+                rate -= step;
+                break;
+            }
+            steps += 1;
+            if steps > SEARCH.0 {
+                return Err(format!(
+                    "penta-root: no base found within {} steps of the search from the real \
+                     base {}",
+                    SEARCH.0,
+                    shown(&seed)
+                ));
+            }
+            let (next, found) = match search.advance(&rate, &defect, &step, asked) {
+                Ok(pair) => pair,
+                // The pentations tell no nearer base: the end, where this
+                // one is as near as they can tell.
+                Err(_) if cnum::abs(&defect, bits) <= Float::with_val_64(bits, &noise * 16u32) => {
+                    break
+                }
+                Err(failure) => return Err(lost_way(&rate, &defect, failure)),
+            };
+            let moved = Complex::with_val_64(bits, &next - &rate);
+            let rise = Complex::with_val_64(bits, &found - &defect);
+            if !cnum::is_zero(&rise) {
+                slope = rise / &moved;
+            }
+            report(|| {
+                format!(
+                    "proot: ln b = {}, the pentation {:.3e} from the value",
+                    shown(&next),
+                    DisplayFloat(&cnum::abs(&found, bits))
+                )
+            });
+            before = Some(cnum::abs(&moved, bits));
+            rate = next;
+            defect = found;
+        }
+        if !fine {
+            // The same place with the pentations of the run.
+            fine = true;
+            defect = search.defect(&rate, work)?;
+            continue;
+        }
+        // A relative error of the pentation is |z| / |slope| of it in ln b.
+        let lever = Float::with_val_64(bits, &size / cnum::abs(&slope, bits));
+        let lost = digits_of(&lever.ln().max(&Float::new_64(bits)))?;
+        match more_digits(digits, lost, work)? {
+            None => {
+                let base = if rate.imag().is_zero() {
+                    real(&Float::with_val_64(bits, rate.real().exp_ref()), bits)
+                } else {
+                    cnum::checked_exp(&rate, bits)?
+                };
+                let image = pentate(&base, &Complex::with_val_64(bits, h), bits, work)?;
+                let error = distance(&image, &Complex::with_val_64(bits, z), bits);
+                let allowed = cnum::abs(&slope, bits) * cnum::epsilon(digits, bits) * 16u32
+                    + Float::with_val_64(bits, &size * cnum::epsilon(work - KEPT, bits));
+                if !error.is_finite() || error > allowed {
+                    return Err(format!(
+                        "penta-root: verification failed: the pentation of the result differs \
+                         from the value by {:.3e} (allowed {:.3e})",
+                        DisplayFloat(&error),
+                        DisplayFloat(&allowed)
+                    ));
+                }
+                return Ok(Complex::with_val_64(
+                    output_precision(prec, digits, lost)?,
+                    base,
+                ));
+            }
+            Some(next) => {
+                report(|| format!("proot conditioning: {lost} digits; searching with {next}"));
+                work = next;
+                bits = prec.max(cnum::checked_digits_to_bits(work)?);
+                rate = Complex::with_val_64(bits, &rate);
+                slope = Complex::with_val_64(bits, &slope);
+                defect = Search {
+                    value: z,
+                    height: h,
+                    bits,
+                }
+                .defect(&rate, work)?;
+            }
+        }
+    }
+}
+
+/// The penta-root: a base `b` with `b^^^h = z`. For a real value above 1
+/// and a real height above 0 it is the real base above 1; for a complex
+/// value or height, `proot_wide`.
 pub fn proot(z: &Complex, h: &Complex, prec: u64, digits: u64) -> Result<Complex, String> {
     check(prec, digits, [z, h])?;
     if cnum::is_one(h) {
@@ -1234,10 +2391,15 @@ pub fn proot(z: &Complex, h: &Complex, prec: u64, digits: u64) -> Result<Complex
         return Ok(Complex::with_val_64(prec, z));
     }
     let real_pair = z.imag().is_zero() && h.imag().is_zero();
-    if !(real_pair && *z.real() > 1 && *h.real() > 0) {
+    if !real_pair {
+        return proot_wide(z, h, prec, digits);
+    }
+    if !(*z.real() > 1 && *h.real() > 0) {
         return Err(
             "penta-root: takes a real value above 1 and a real height above 0 (the base is \
-             searched among the real numbers above 1; with the height 1 it is the value itself)"
+             searched among the real numbers above 1; with the height 1 it is the value \
+             itself), or a complex value of a size above 1 and a complex height with a real \
+             part above 0, one of them not real"
                 .into(),
         );
     }

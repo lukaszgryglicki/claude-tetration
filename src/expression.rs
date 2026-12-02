@@ -7,10 +7,10 @@
 //! grammar is the one of the plotters `tet-line` and
 //! `rust-opengl-complex-drawer` without their variable: an input stands for
 //! one number, and that number is computed to the precision the input is
-//! read at. Beyond the plotters it has the two neighbours of the
-//! hyperoperations that they know: pentation (`^^^`, `pen`, `plog`,
-//! `proot`) above tetration, and zeration (`∘`, `zer`, `zlog`) below
-//! addition, with the logarithmic zeration (`lzer`, `lzinv`) beside it.
+//! read at. Like the plotters it has the two neighbours of the other
+//! hyperoperations: pentation (`^^^`, `pen`, `plog`, `proot`) above
+//! tetration, and zeration (`∘`, `zer`, `zlog`) below addition, with the
+//! logarithmic zeration (`lzer`, `lzinv`) beside it.
 //!
 //! The expression is evaluated twice, node by node: once with every
 //! operation rounded down, and once, with twenty more digits, with every
@@ -1052,8 +1052,8 @@ impl Parser {
     /// `+ -` (1), then `* /` and the product without a sign of `2pi` and
     /// `3(1+i)` (2), then a leading sign (3), then `^` (4), then `^^` (5).
     /// The last two group from the right: `-2^2 = -4`, `2^-2 = 1/4`,
-    /// `2^^3^2 = (2^^3)^2`. Beyond the plotters: `^^^` (6), which groups
-    /// from the right as well, and the sign of zeration (0), the weakest:
+    /// `2^^3^2 = (2^^3)^2`. Then `^^^` (6), which groups from the right
+    /// as well, and the sign of zeration (0), the weakest:
     /// `1∘2+3 = 1∘(2+3)`.
     fn expression(&mut self, least: u8) -> Result<Node, String> {
         let mut left = if self.take('-') {

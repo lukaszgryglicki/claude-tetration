@@ -70,6 +70,89 @@ impl Func {
         }
     }
 
+    /// What the function is, in a few words.
+    pub fn meaning(self) -> &'static str {
+        match self {
+            Func::Tet => "the value b^^h",
+            Func::Slog => "the height h with b^^h = z",
+            Func::Sroot => "the base b with b^^h = z",
+            Func::Pen => "pentation, the value b^^^h",
+            Func::Plog => "the height h with b^^^h = z",
+            Func::Proot => "the base b with b^^^h = z",
+            Func::Lzer => "logarithmic zeration, the value log_b(b^x + b^y)",
+            Func::Lzinv => "its inverse, the value log_b(b^x - b^y)",
+        }
+    }
+
+    /// What one of its numbers may be: the bases, heights and values that
+    /// `tet` computes it for (`tet --help` has the same table).
+    pub fn domain(self, number: &str) -> &'static str {
+        match (self, number) {
+            (Func::Tet, "base") => {
+                "Any complex number. 0 has the whole heights from 0 on only, and the neutral \
+                 bases other than e^(1/e), on the edge of the Shell-Thron region (e^-e), have \
+                 whole heights only."
+            }
+            (Func::Tet, _) => {
+                "Any complex number but -2, -3, ... (for a base inside the Shell-Thron region \
+                 also those plus a period of its tetration). A tower beyond the range of the \
+                 numbers is an error."
+            }
+            (Func::Slog, "base") => {
+                "Any complex number but 0, 1 and the neutral bases other than e^(1/e) (e^-e)."
+            }
+            (Func::Slog, _) => {
+                "Any complex number that b^^h takes: not a fixed point of b^z, which is a \
+                 limit only, nor a real number beyond it for a base between 1 and e^(1/e). \
+                 The principal height is given."
+            }
+            (Func::Sroot, "value") => "Any complex number; 0 at the heights 1, 3, 5, ... only.",
+            (Func::Sroot, _) => {
+                "Any complex number but 0, -1, -2, ... At the whole heights 2 to 100 the \
+                 principal root is given, elsewhere the one that a path from the real root \
+                 reaches (it may reach none)."
+            }
+            (Func::Pen, "base") => {
+                "At a whole height from -2 on: any base of tet. At other heights: any real \
+                 number above 1 (a second); complex bases outside the Shell-Thron region \
+                 (minutes); negative bases but -1; real bases from 0.15 to 1; bases inside \
+                 that region next to the real axis (1+i). Not 0, 1, -1, e^-e, i, 0.5+0.5i."
+            }
+            (Func::Pen, _) => {
+                "Any complex number. The values end where a tetration on the way does: \
+                 2^^^4 is beyond the range of the numbers."
+            }
+            (Func::Plog, "base") => {
+                "As for pen at a height that is no whole number: any real number above 1, \
+                 complex bases outside the Shell-Thron region (minutes), negative bases but \
+                 -1, real bases from 0.15 to 1, bases inside that region next to the real \
+                 axis."
+            }
+            (Func::Plog, _) => {
+                "Any complex number whose way back under the super-logarithm reaches the \
+                 fixed point of b^^z (a real base between 1 and 1.635 has a largest value). \
+                 Of the heights a period apart, the one beside the real axis is given."
+            }
+            (Func::Proot, "value") => {
+                "A real number above 1, for the real base above 1; or a complex number of a \
+                 size above 1, for a complex base that is searched (minutes to hours, and it \
+                 may not be found). With the height 1: any number."
+            }
+            (Func::Proot, _) => {
+                "A real number above 0; or a complex number with a real part above 0, for a \
+                 complex base. With the height 1 the base is the value."
+            }
+            (Func::Lzer | Func::Lzinv, "base") => {
+                "Any complex number but 0 and 1. e is the natural base; with 2 the zeration \
+                 of x and x is x + 1."
+            }
+            (Func::Lzinv, "y") => {
+                "Any complex number but x itself: the result would be the logarithm of 0."
+            }
+            (Func::Lzer | Func::Lzinv, _) => "Any complex number.",
+        }
+    }
+
     /// The number that it prints.
     pub fn result(self) -> &'static str {
         match self {

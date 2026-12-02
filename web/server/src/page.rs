@@ -1005,6 +1005,16 @@ pub fn rendered_both(
             escaped(value),
             form.func.title(),
         );
+        // Below the field of a number, or below the second of its two
+        // parts: what the number may be.
+        if !name.ends_with("_re") {
+            let number = name.strip_suffix("_im").unwrap_or(name);
+            let _ = writeln!(
+                rows,
+                "    <p class=\"hint domain\">{}</p>",
+                escaped(form.func.domain(number))
+            );
+        }
     }
     let (mut result, running) = result(form, shown);
     // A section with nothing in it is not shown.
@@ -1076,7 +1086,38 @@ pub fn rendered_both(
         ("revision", revision),
         ("counted", counted(&site.counted)),
         ("views", views(site.views)),
+        ("domains", domains()),
     ])
+}
+
+/// What every function takes, for every one of its numbers: the list that
+/// the page has folded, and from which its script takes the lines that it
+/// shows below the fields of another function.
+fn domains() -> String {
+    let mut list = String::from(
+        "  <details id=\"domains\">\n  <summary>What each function takes: the bases, heights \
+         and values that are supported</summary>\n  <ul>\n",
+    );
+    for func in Func::ALL {
+        let _ = writeln!(
+            list,
+            "    <li><b>{}</b>: {}\n      <ul>",
+            func.title(),
+            escaped(func.meaning())
+        );
+        for number in func.numbers() {
+            let _ = writeln!(
+                list,
+                "        <li data-for=\"{}.{number}\"><i>{}</i>: <span>{}</span></li>",
+                func.title(),
+                label(number),
+                escaped(func.domain(number))
+            );
+        }
+        list.push_str("      </ul></li>\n");
+    }
+    list.push_str("  </ul>\n  </details>\n");
+    list
 }
 
 /// The paragraph with the links to what the server says about itself:
@@ -1213,6 +1254,56 @@ mod tests {
     }
 
     #[test]
+    fn below_each_field_stands_what_its_number_may_be() {
+        // The fields of a function, with one line for each number: below the
+        // one field of a complex number, or below the second of its parts.
+        let complex = rendered(
+            &SITE,
+            &Form::from_query(&[("func".into(), "pen".into())]),
+            &Shown::Nothing,
+        );
+        let base = "name=\"base\" value=\"2\" data-key=\"pen.base\" spellcheck=\"false\" \
+                    autocomplete=\"off\" autocapitalize=\"off\"></div>\n    <p class=\"hint \
+                    domain\">At a whole height from -2 on: any base of tet. At other heights: ";
+        assert!(complex.contains(base), "{complex}");
+        assert_eq!(complex.matches("<p class=\"hint domain\">").count(), 2);
+        let parts = rendered(
+            &SITE,
+            &Form::from_query(&[
+                ("func".into(), "lzinv".into()),
+                ("numbers".into(), "4".into()),
+            ]),
+            &Shown::Nothing,
+        );
+        assert_eq!(parts.matches("<p class=\"hint domain\">").count(), 3);
+        assert!(
+            parts.contains(
+                "name=\"y_im\" value=\"0\" data-key=\"lzinv.y_im\" spellcheck=\"false\" \
+                 autocomplete=\"off\" autocapitalize=\"off\"></div>\n    <p class=\"hint \
+                 domain\">Any complex number but x itself: the result would be the logarithm \
+                 of 0.</p>"
+            ),
+            "{parts}"
+        );
+        // The list of all of them is in every page, for the script and for
+        // the reader: each function with each of its numbers.
+        for func in Func::ALL {
+            for number in func.numbers() {
+                let entry = format!(
+                    "<li data-for=\"{}.{number}\"><i>{}</i>: <span>{}</span></li>",
+                    func.title(),
+                    label(number),
+                    escaped(func.domain(number))
+                );
+                assert!(complex.contains(&entry), "{entry}");
+                assert!(func.domain(number).ends_with('.'), "{entry}");
+            }
+        }
+        assert_eq!(complex.matches(" data-for=\"").count(), 18);
+        assert!(complex.contains("<details id=\"domains\">\n  <summary>What each function takes"));
+    }
+
+    #[test]
     fn every_name_in_the_template_has_a_value() {
         let page = rendered(&SITE, &Form::from_query(&[]), &Shown::Nothing);
         assert!(!page.contains("{{") && !page.contains("}}"));
@@ -1228,6 +1319,7 @@ mod tests {
             [
                 "arguments",
                 "counted",
+                "domains",
                 "func.ate",
                 "func.lzer",
                 "func.lzinv",

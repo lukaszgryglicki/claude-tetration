@@ -1,3 +1,55 @@
+# Status Update — 2026-12-02, afternoon (pentation of the other bases)
+
+**Pentation for the bases that are no real numbers above 1.** The tower of
+a base runs down from the height `−2` as `−1, slog(−1), slog(slog(−1)), …`.
+Where these points come to a fixed point `L` of `z ↦ b^^z` at a steady
+rate, `L` repels, and the pentation is the regular iteration there,
+`b^^^h = P(c λ^h)`, as for the real bases above 1, for which this is the
+same function. `Orbital` in `src/pentation.rs` builds it with the complex
+numbers: the fixed point by a secant from the end of the orbit, the Taylor
+coefficients on a circle that 16 values choose (the cuts and singular
+points of such a tetration are not known beforehand), the Poincaré series,
+and `c` from the orbit. Every step has a gate that refuses the base. Of
+171 bases of a grid 132 have their pentation: the complex bases outside
+the Shell–Thron region, the negative ones but `−1`, the real ones from
+`0.15` to 1 and those inside the region next to the real axis. The others
+have the whole heights only and say why (the super-logarithm does not
+make the orbit, the orbit repeats or does not shrink, a cut passes through
+the fixed point). Beside the real bases above 1 the pentation of the
+complex bases continues theirs; across the edge of the Shell–Thron region
+it jumps, as the tetration of this program does.
+
+**The inverses.** `--plog` takes the same bases; the pentation of a
+complex `λ` has a period that is not on the imaginary axis, and of the
+heights a period apart the one beside the real axis is printed. `--proot`
+takes a complex value or height (`|z| > 1`, `Re h > 0`): secant steps
+among the complex bases, from the real base of `|z|` at `Re h`; the
+solution that they arrive at is printed, after its pentation gave the
+value again.
+
+**What each mode takes** (bases, heights, values) is a table in
+`tet --help`, in the README (§ 3.4, § 5.1 with the map of the bases,
+§ 8), below every field of the web page, and in short in the help of the
+two plotters.
+
+**The web page** (`web/`) has a button `Stop`, which ends the calculation
+of exactly the values of the form (`stop=1` in the API), and serves its
+views (`/summary`, `/log`, `/users`, `/cache`, `/running`) to everybody,
+with the addresses of the clients cut short and the numbers of what still
+runs left out unless `TET_WEB_VIEWS=open`.
+
+**Fixed.** `make -n install` installed under GNU make: the recipe had
+`$(MAKE)` and `install` in one line.
+
+**Evidence.** A second independent implementation in mpmath gives the 20
+digits of 36 values of twelve bases; the functional equation holds with
+the tetration; the Cauchy–Riemann equations hold across the real axis at
+the bases `1.3` and 3 (README § 5.1).
+
+**Tests.** The default tier passes with 349 tests in 19 targets; a
+sixteenth test of phase 20, of twelve minutes, is outside it (README
+§ 10).
+
 # Status Update — 2026-12-02 (pentation and zeration)
 
 **Pentation**, the rank after tetration: `b^^^0 = 1`,

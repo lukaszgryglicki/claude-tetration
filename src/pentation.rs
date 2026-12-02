@@ -37,16 +37,33 @@
 //!   orbit beside the first measures how errors grow on the way, and the
 //!   pentation is built again with that many more digits.
 //!
+//! A base that is no real number above 1 has the same definition where it
+//! has one (`Orbital`). The tower runs down from the height `-2` as
+//! `-1, slog(-1), slog(slog(-1)), ...`, by the super-logarithm of this
+//! crate, and where those points come to a fixed point `L` of `b^^z` at a
+//! steady rate, `L` repels and the pentation is `P(c lambda^h)` again, with
+//! the principal logarithm of the complex `lambda` and `c` from that orbit.
+//! For a real base above 1 this is the function above. The singular points
+//! and the cuts of the tetration of such a base are not known beforehand, so
+//! the circle of the Taylor coefficients is found by trying, and every step
+//! has a gate that refuses the base: the orbit must shrink, a secant must
+//! find the fixed point where the orbit ended, the fixed point must repel at
+//! the rate of the orbit, and the series must satisfy its equation. The
+//! bases 0 and 1, the neutral bases and the bases whose orbit the
+//! super-logarithm does not make have the tower of the whole heights only.
+//!
 //! The penta-logarithm `plog(b, z)` is the height of `z`: its backward orbit
 //! under the super-logarithm leads into the disk of `P`. The penta-root
-//! `proot(z, h)` is the base, found in a bracket of real bases. Both are
-//! verified by computing the pentation again.
+//! `proot(z, h)` is the base: found in a bracket of real bases for a real
+//! value above 1 at a real height above 0, and by secant steps among the
+//! complex bases, from that real one, for a complex value or height. Both
+//! are verified by computing the pentation again.
 
 use std::cell::RefCell;
 
 use rug::{float::Constant, float::Special, Complex, Float, Integer};
 
-use crate::{cnum, dispatch, fft, inverse, kneser, kneser_complex, parabolic};
+use crate::{cnum, dispatch, fft, inverse, kneser, kneser_complex, parabolic, regions};
 use cnum::DisplayFloat;
 
 /// Decimal digits beyond the requested ones with which a pentation is built.
@@ -1818,13 +1835,42 @@ fn lower(b: &Complex) -> bool {
     !b.imag().is_zero() && b.imag().is_sign_negative()
 }
 
+/// What an error says about a base below the real axis: its numbers are
+/// those of the base above.
+fn of_the_mirror_image(error: String) -> String {
+    format!("{error} (said of the mirror image of the base, above the real axis)")
+}
+
+/// Refuses a neutral base, on the edge of the Shell-Thron region, as the
+/// dispatcher of the tetration does at a height that is no whole number:
+/// such a base has no heights to iterate. It is told here, with the base
+/// as the run reads it: read with more digits it would be a base next to
+/// that one, whose tetration takes ever longer. Nothing is computed for it
+/// but the fixed point of `b^z`.
+fn probe(b: &Complex, prec: u64) -> Result<(), String> {
+    let region = regions::classify(b, prec)?;
+    match dispatch::neutral_base(&region, prec) {
+        Some(refusal) => Err(format!(
+            "pentation: the tetration of the base {} has no heights but the whole ones \
+             ({refusal}): the base has the tower of the whole heights only",
+            shown(b)
+        )),
+        None => Ok(()),
+    }
+}
+
 /// `b^^^h` for a base that is not a real number above 1, at a height that
 /// is not one of the tower.
 fn pentate_wide(b: &Complex, h: &Complex, prec: u64, digits: u64) -> Result<Complex, String> {
     if lower(b) {
         return pentate_wide(&mirrored(b), &mirrored(h), prec, digits)
-            .map(|value| mirrored(&value));
+            .map(|value| mirrored(&value))
+            .map_err(of_the_mirror_image);
     }
+    if cnum::is_zero(b) || cnum::is_one(b) {
+        return Err(format!("pentation: {TOWER_ONLY}"));
+    }
+    probe(b, prec)?;
     let spare = reserve_wide(b, prec)?;
     let mut work = digits
         .checked_add(GUARD_DIGITS)
@@ -1856,8 +1902,11 @@ fn pentate_wide(b: &Complex, h: &Complex, prec: u64, digits: u64) -> Result<Comp
 /// The penta-logarithm for a base that is not a real number above 1.
 fn plog_wide(b: &Complex, z: &Complex, prec: u64, digits: u64) -> Result<Complex, String> {
     if lower(b) {
-        return plog_wide(&mirrored(b), &mirrored(z), prec, digits).map(|height| mirrored(&height));
+        return plog_wide(&mirrored(b), &mirrored(z), prec, digits)
+            .map(|height| mirrored(&height))
+            .map_err(of_the_mirror_image);
     }
+    probe(b, prec)?;
     let spare = reserve_wide(b, prec)?;
     let mut work = digits
         .checked_add(GUARD_DIGITS)
@@ -2131,9 +2180,20 @@ fn proot_parabolic(z: &Float, h: &Float, prec: u64, digits: u64) -> Result<Optio
     }
 }
 
+/// What the penta-root takes.
+const ROOT_DOMAIN: &str = "penta-root: takes a real value above 1 and a real height above 0 (the \
+     base is searched among the real numbers above 1), or a value of a size above 1 and a \
+     height with a real part above 0, one of them not real (the base is searched among the \
+     complex numbers, from the real base of that size at that real part); with the height 1 \
+     the base is the value itself";
+
 /// The steps of the search for a complex penta-root, and the halvings of
 /// a step that brings the pentation no nearer to the value.
 const SEARCH: (u32, u32) = (64, 10);
+
+/// The steps in a row that may bring the pentation less than a tenth
+/// nearer to the value: a search that only creeps is given up.
+const CREEPING: u32 = 3;
 
 /// Digits of the pentations that locate a complex penta-root, before those
 /// of the run refine it: the pentation of a complex base is slow, and the
@@ -2212,13 +2272,7 @@ impl Search<'_> {
 fn proot_wide(z: &Complex, h: &Complex, prec: u64, digits: u64) -> Result<Complex, String> {
     let size = cnum::abs(z, prec);
     if !(size > 1 && *h.real() > 0) {
-        return Err(
-            "penta-root: takes a real value above 1 and a real height above 0, or a complex \
-             value of a size above 1 and a complex height with a real part above 0, one of \
-             them not real (the base is searched from the real base of that size at that \
-             real part; with the height 1 it is the value itself)"
-                .into(),
-        );
+        return Err(ROOT_DOMAIN.into());
     }
     let overflow = "penta-root: precision count overflow";
     let coarse = COARSE.min(digits);
@@ -2251,7 +2305,8 @@ fn proot_wide(z: &Complex, h: &Complex, prec: u64, digits: u64) -> Result<Comple
     let lost_way = |rate: &Complex, defect: &Complex, failure: Option<String>| {
         format!(
             "penta-root: no base found: the search from the real base {} ended at ln b = {}, \
-             where the pentation is still {:.3e} from the value and no step brings it nearer{}",
+             where the pentation is still {:.3e} from the value and the steps bring it no \
+             nearer{}",
             shown(&seed),
             shown(rate),
             DisplayFloat(&cnum::abs(defect, prec)),
@@ -2262,6 +2317,7 @@ fn proot_wide(z: &Complex, h: &Complex, prec: u64, digits: u64) -> Result<Comple
     };
     let mut fine = false;
     let mut steps = 0u32;
+    let mut creeping = 0u32;
     loop {
         let search = Search {
             value: z,
@@ -2282,8 +2338,16 @@ fn proot_wide(z: &Complex, h: &Complex, prec: u64, digits: u64) -> Result<Comple
             if !cnum::is_finite(&slope) || cnum::is_zero(&slope) {
                 return Err(lost_way(&rate, &defect, None));
             }
-            let step = Complex::with_val_64(bits, &defect / &slope);
-            let length = cnum::abs(&step, bits);
+            let mut step = Complex::with_val_64(bits, &defect / &slope);
+            let mut length = cnum::abs(&step, bits);
+            // No step is longer than half a unit of ln b: where the value
+            // is far from the pentation of the seed, a whole step would
+            // leave the bases for which the slope tells anything.
+            let reach = Float::with_val_64(bits, 1) >> 1u32;
+            if length > reach {
+                step *= Float::with_val_64(bits, &reach / &length);
+                length = reach;
+            }
             // Secant steps shrink ever faster: the one after this one is at
             // most this one times the ratio of the last two. A step that
             // ends the stage needs no pentation: the next stage, or the
@@ -2315,6 +2379,12 @@ fn proot_wide(z: &Complex, h: &Complex, prec: u64, digits: u64) -> Result<Comple
                 }
                 Err(failure) => return Err(lost_way(&rate, &defect, failure)),
             };
+            // (a tenth nearer, or the step is one of a search that creeps)
+            let nearer = cnum::abs(&found, bits) * 10u32 <= cnum::abs(&defect, bits) * 9u32;
+            creeping = if nearer { 0 } else { creeping + 1 };
+            if creeping == CREEPING {
+                return Err(lost_way(&next, &found, None));
+            }
             let moved = Complex::with_val_64(bits, &next - &rate);
             let rise = Complex::with_val_64(bits, &found - &defect);
             if !cnum::is_zero(&rise) {
@@ -2395,13 +2465,7 @@ pub fn proot(z: &Complex, h: &Complex, prec: u64, digits: u64) -> Result<Complex
         return proot_wide(z, h, prec, digits);
     }
     if !(*z.real() > 1 && *h.real() > 0) {
-        return Err(
-            "penta-root: takes a real value above 1 and a real height above 0 (the base is \
-             searched among the real numbers above 1; with the height 1 it is the value \
-             itself), or a complex value of a size above 1 and a complex height with a real \
-             part above 0, one of them not real"
-                .into(),
-        );
+        return Err(ROOT_DOMAIN.into());
     }
     if let Some(root) = proot_parabolic(z.real(), h.real(), prec, digits)? {
         return Ok(real(&root, prec));

@@ -40,13 +40,14 @@ Usage: tet [--quiet|--silent|-q] <precision_digits> <base_re> <base_im> <height_
 
   --pen: pentation, the operation after tetration: b^^^0 = 1 and
   b^^^(h+1) = b^^(b^^^h), so b^^^1 = b, b^^^2 = b^^b, b^^^3 = b^^(b^^b).
-  A whole height from -2 on is that tower, for every base. Any other height,
-  real or complex, takes a real base above 1: there the pentation is the one
-  that is analytic at its limit for h -> -infinity, which is the fixed point
-  of z -> b^^z between -2 and -1 (regular iteration).
+  A whole height from -2 on is that tower, for every base. At any other
+  height, real or complex, the pentation is the one that is analytic at its
+  limit for h -> -infinity, a fixed point of z -> b^^z (regular iteration):
+  for a real base above 1 the real one between -2 and -1, for another base
+  the one that the tower -1, slog(-1), slog(slog(-1)), ... runs into, where
+  it runs into one.
   --plog (penta-logarithm) and --proot (penta-root) are its two inverses, and
-  verify their answer by computing b^^^h again. --proot takes a real value
-  above 1 and a real height above 0.
+  verify their answer by computing b^^^h again.
 
   Zeration, the operation before addition, needs no mode: it is the function
   zer of the expressions below, a∘b = b + 1 (see the functions).
@@ -60,6 +61,52 @@ Usage: tet [--quiet|--silent|-q] <precision_digits> <base_re> <base_im> <height_
   three numbers may be complex, the base too (principal logarithms); the
   bases 0 and 1 are refused. With the base 2 the --lzer of x and x is x + 1,
   with the base e it is x + ln 2.
+
+What the modes take (b base, h height, z value; each a complex number):
+  b^^h     b: every number but the neutral bases other than e^(1/e): e^-e
+           and the others on the edge of the Shell-Thron region, where the
+           fixed point of b^z neither attracts nor repels. 0 has the whole
+           heights from 0 on only; 1^^h is 1.
+           h: every number but -2, -3, ... (for a base inside that region
+           also those plus a period of its tetration). A tower that leaves
+           the range of the numbers is an error.
+  --slog   b: as for b^^h, without 0 and 1.
+           z: every value that the tetration of b takes. Its limits are
+           none (a fixed point of b^z), nor is what lies beyond them for a
+           base between 1 and e^(1/e) (4 for the base sqrt(2)).
+           Of the heights of z the principal one is printed: slog(1) = 0.
+  --sroot  z: every number; 0 at the heights 1, 3, 5, ... only.
+           h: every number but 0, -1, -2, ...
+           At the whole heights 2 to 100 the root is the principal one.
+           Elsewhere it is the one that a path from the real root reaches,
+           and an error where the path reaches none.
+  b^^^h    b: at a whole height from -2 on, every base of b^^h (0 and 1:
+           from 0 on). At another height: every real number above 1, and
+           the other bases whose tower -1, slog(-1), ... runs into a fixed
+           point of b^^z. Those are the complex bases outside the
+           Shell-Thron region (half a minute to minutes each), the negative
+           bases but -1, the real bases from about 0.15 to 1, and the bases
+           inside that region next to the real axis (1+i, 0.9+0.5i).
+           Not 0, 1, -1, the neutral bases, the real bases below about 0.15,
+           and the bases inside the region away from the real axis (i,
+           0.5+0.5i): they have the whole heights only.
+           h: every number. The values end where a tetration on the way
+           ends: beyond the range of the numbers, or at a singular height.
+  --plog   b: as for b^^^h at a height that is no whole number.
+           z: every value whose way back under the super-logarithm runs
+           into the fixed point; 1, 0, -1 and b have their heights 0, -1,
+           -2 and 1 at once. Of the heights that differ by periods of the
+           pentation, the one beside the real axis is printed.
+  --proot  h = 1: every z; the base is z.
+           A real z above 1 at a real h above 0: the real base above 1.
+           Otherwise |z| above 1 and Re h above 0, one of them not real: a
+           complex base, searched from that real one, each step a pentation
+           (seconds to minutes in all; an hour where the base lies far from
+           the real ones), and an error where the search ends without one.
+  --lzer, --lzinv   x, y: every number. b: every number but 0 and 1.
+           --lzinv of two equal operands is the logarithm of 0: an error.
+  Every inverse is the answer of one branch, checked by the forward
+  function. README sections 3.1, 3.4 and 8 say more.
 
 Arguments:
   precision_digits     positive integer; number of decimal digits of precision

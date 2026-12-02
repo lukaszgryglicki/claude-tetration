@@ -1335,10 +1335,18 @@ fn pentation_and_logarithmic_zeration_are_functions_of_the_api_and_of_the_form()
         "<label for=\"y\">second operand y</label><input type=\"text\" id=\"y\" name=\"y\" value=\"2\"",
         "<label for=\"base\">base b</label><input type=\"text\" id=\"base\" name=\"base\" value=\"7\"",
         "<p id=\"note\" class=\"note\">The fields of the form are now those of the chosen",
+        // (below each field: what its number may be)
+        "<p class=\"hint domain\">Any complex number but x itself: the result would be the \
+         logarithm of 0.</p>",
+        "<p class=\"hint domain\">Any complex number but 0 and 1. e is the natural base; with 2 \
+         the zeration of x and x is x + 1.</p>",
+        "<li data-for=\"pen.base\"><i>base b</i>: <span>At a whole height from -2 on: any base \
+         of tet. At other heights: ",
     ] {
         assert!(shown.body.contains(part), "{part}\n{}", shown.body);
     }
     assert!(!shown.body.contains("name=\"height\""));
+    assert_eq!(shown.body.matches("<p class=\"hint domain\">").count(), 3);
     let parts = server.get("/?format=html&func=lzer&numbers=4&show=1");
     for (name, value) in [
         ("x_re", "2"),
@@ -1467,6 +1475,7 @@ fn a_calculation_is_stopped_by_a_request_for_exactly_its_values() {
     assert_ne!(second, pid);
 
     // A request that waits for the calculation gets the answer that it was stopped.
+    std::fs::remove_file(server.directory.join("tet.pid")).unwrap();
     let waiting = {
         let address = server.address.clone();
         std::thread::spawn(move || {
@@ -1484,8 +1493,10 @@ fn a_calculation_is_stopped_by_a_request_for_exactly_its_values() {
             text
         })
     };
-    // (the two that run now: the one asked for anew, and this one)
+    // (the two that run now: the one asked for anew, and this one, once
+    // its program has begun)
     server.until("/stats", |reply| reply.body.contains("\"running\":2,"));
+    let third = written_pid(&server, "tet.pid");
     let stopped = server.until("/?func=tet&base=slow&height=5&stop=1", |reply| {
         reply.body.contains("\"stopped\":true")
     });
@@ -1503,6 +1514,7 @@ fn a_calculation_is_stopped_by_a_request_for_exactly_its_values() {
         ),
         "{reply}"
     );
+    assert!(all_gone(&[&third]));
 
     // The page: the button sends the form with stop=1, with or without a script.
     let page = server.get("/?format=html&prec=20&func=tet&numbers=2&base=slow&height=1&stop=1");

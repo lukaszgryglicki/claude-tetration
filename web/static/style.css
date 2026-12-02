@@ -134,6 +134,10 @@ dd {
 }
 code { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 .hint { font-size: 0.88rem; opacity: 0.85; margin: 0.6rem 0 0; }
+#arguments .domain { margin-top: 0.2rem; }
+#domains { font-size: 0.88rem; margin-top: 0.6rem; }
+#domains ul { margin: 0.3rem 0 0; padding-left: 1.2rem; }
+#domains li li { opacity: 0.85; }
 .error { color: #c0262d; font-weight: 600; overflow-wrap: anywhere; }
 .note { margin: 0 0 0.6rem; overflow-wrap: anywhere; }
 footer { margin-top: 2rem; font-size: 0.85rem; opacity: 0.85; }

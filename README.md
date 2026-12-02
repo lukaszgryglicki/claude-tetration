@@ -18,7 +18,8 @@ where it belongs:
   forum: the computational heart of this repository until November 2026,
   and still its fallback and its independent cross-check. And the natural
   pentation of his *Evaluation of holomorphic ackermanns* (2014), which
-  § 6.12 computes for every real base above 1.
+  § 6.12 computes for every real base above 1 and continues to complex
+  bases.
 * **[sheldonison (Sheldon Levenstein)](https://tetrationforum.org/member.php?action=profile&uid=42)** —
   [fast accurate Kneser sexp algorithm](https://tetrationforum.org/showthread.php?tid=486),
   the [fatou.gp / merged-fixed-point program](https://tetrationforum.org/showthread.php?tid=1017),
@@ -106,6 +107,26 @@ zero imaginary part.
 * **Definition used:** `F_b(0) = 1`, `F_b(z+1) = b^{F_b(z)}`, with
   method-specific branch and normalization conventions
   (§ [Conventions](#12-conventions-and-normalization)).
+* **Status (2 December 2026, afternoon):** pentation for the bases that
+  are no real numbers above 1 (§ 1.4, § 3.4, § 6.12). Their tower runs
+  down from the height `−2` as `−1, slog(−1), slog(slog(−1)), …`; where it
+  comes to a fixed point of `z ↦ b^^z`, the pentation is the regular
+  iteration there, as for the real bases above 1, whose pentation the
+  complex bases beside them continue analytically. Of the 171 bases of a
+  grid 132 have it: the complex bases outside the Shell–Thron region, the
+  negative ones but `−1`, the real ones from `0.15` to 1 and those inside
+  the region next to the real axis (`0.5^^^0.5 = 0.6344 + 0.1228i`,
+  `(2 + 3i)^^^0.5 = 1.8132 + 0.4256i`); the others say why they have the
+  whole heights only. The penta-logarithm takes the same bases and gives,
+  of the heights a period apart, the one beside the real axis; the
+  penta-root takes complex values and heights, by a search among the
+  complex bases. 36 values of twelve bases agree with a second
+  independent implementation to the 20 digits asked for (§ 5.1). `tet
+  --help` says what each mode takes: the bases, heights and values. The
+  page of § 3.3 shows that below every field, stops a calculation on
+  request and serves the views of what it is asked for to everybody.
+  `make -n install` no longer installs under GNU make (§ 2.2). The default
+  tier passes with 349 tests in 19 targets (§ 10).
 * **Status (2 December 2026):** the two neighbours of the operations that
   `tet` had (§ 1.4, § 3.4). *Pentation* `b^^^h` (`--pen`, `pen(b, h)`, the
   operator `^^^`) is the iteration of the tetration: `b^^^0 = 1`,
@@ -497,8 +518,20 @@ is the *natural pentation* of Kouznetsov (2014), with his constants
 `e^^^2.3` is about `3·10^582022936103`. For a base between 1 and Kouznetsov's
 `τ ≈ 1.63532` the tetration has two more real fixed points, and the
 pentation rises to the lower of them and stays below it (`1.5^^^h` tends
-to `1.76671…`). Every other base has the whole heights only: its tetration
-is not real on the real heights, and no fixed point of it is singled out.
+to `1.76671…`).
+
+A base that is no real number above 1 has the same pentation where the
+same rule can be followed. Its tower runs down from the height `−2` as
+`−1, slog(−1), slog(slog(−1)), …`, and where these points come to a fixed
+point of `z ↦ b^^z`, that point takes the place of `L` (§ 6.12). The
+complex bases outside the Shell–Thron region have such a pentation, and so
+have the negative bases but `−1`, the real bases from `0.15` to 1 and the
+bases inside the region next to the real axis. Its values are complex at
+the real heights too, also for a real base below 1, whose tetration is
+complex there (`0.5^^^0.5 = 0.6344 + 0.1228i`), and next to a real base
+above 1 it continues the pentation of the real bases. The bases 0 and 1,
+the neutral bases and the bases whose tower comes to no fixed point have
+the whole heights only (§ 3.4).
 
 The two inverses are named like those of the tetration: the
 *penta-logarithm* `plog(b, z)`, the height `h` with `b^^^h = z`, and the
@@ -603,7 +636,10 @@ GMP dependency rejects it without additional feature changes.
 `install-static` installs the static executable instead of the normal release
 binary, and so does `make static install` (`install` in one run with `static`).
 Both install targets support `BINDIR` and `DESTDIR`; they install into
-the filesystem of the machine running Make.
+the filesystem of the machine running Make. `install` builds by a make of
+its own, in a recipe line apart from the one that installs: GNU make runs
+a line with `$(MAKE)` in a dry run too, and until 2 December
+`make -n install` therefore installed.
 
 ### 2.3 First-run sanity checks
 
@@ -1392,6 +1428,21 @@ $ tet -q --proot 20 2.5 0.5             # the base with b^^^0.5 = 2.5 (15 s)
 $ tet -q 20 '2^^^2.5' 1                 # the operator, inside an argument (7 s)
 8.9827642449847986371
 0
+$ tet -q --pen 20 0.5 0.5               # a real base below 1: complex values (0.4 s)
+6.3438903708653858964e-1
+1.2279159076161939832e-1
+$ tet -q --pen 20 1.2+0.3i 0.25+0.5i    # a complex base (1 s)
+1.0466255949603033026
+2.5059012501639389787e-1
+$ tet -q --pen 20 2+3i 0.5              # one outside the Shell-Thron region (36 s)
+1.8131742235933397117
+4.2562155805113219578e-1
+$ tet -q --plog 20 1.2+0.3i 1.0466255949603033026+2.5059012501639389787e-1i
+2.5000000000000000000e-1
+5.0000000000000000000e-1
+$ tet -q --proot 20 2+i 2               # the base with b^^b = 2 + i (16 s)
+1.7688763028835199459
+2.8895596521754457450e-1
 ```
 
 **Which bases and heights.**
@@ -1401,9 +1452,32 @@ $ tet -q 20 '2^^^2.5' 1                 # the operator, inside an argument (7 s)
   ones included (`i^^^2 = i^^i`). A whole base that is not negative keeps
   the whole numbers of its tower exactly. The bases 0 and 1 begin at the
   height 0.
-* *Every other height, real or complex,* takes a real base above 1, where
-  the pentation is the regular iteration of `x ↦ b^^x` at its fixed point
-  between `−2` and `−1` (§ 1.4, § 6.12). Other bases are refused there.
+* *Every other height, real or complex,* is the regular iteration of
+  `z ↦ b^^z` at a fixed point of it (§ 1.4, § 6.12). For a real base above
+  1 that is the real fixed point between `−2` and `−1`, and every such
+  base has it.
+* *A base that is no real number above 1* has that pentation where its
+  tower, continued downwards as `−1, slog(−1), slog(slog(−1)), …`, comes
+  to a fixed point of `b^^z`: the complex bases outside the Shell–Thron
+  region (§ 1.3), the negative bases but `−1`, the real bases from `0.15`
+  to 1, and the bases inside the region next to the real axis (`1 + i`,
+  `0.9 + 0.5i`, `0.5 + 0.2i`). Its values are complex at the real heights
+  too, for a real base below 1 as well, whose tetration is complex there.
+  Next to a real base above 1 they continue the pentation of the real
+  bases (`(3 + 0.1i)^^^0.5 = 1.67992 + 0.01574i` beside
+  `3^^^0.5 = 1.67959`), and a base below the real axis has the mirror
+  image of the one above. Inside the Shell–Thron region the tetration is
+  another function than outside it (§ 1.2), and so is the pentation: it
+  jumps across the edge of the region
+  (`(2 + i)^^^0.5 = −0.280 − 1.966i` inside,
+  `(2 + 1.5i)^^^0.5 = 1.623 + 0.313i` outside).
+* *The bases without it* have the whole heights only, and say why: 0 and
+  1, the neutral bases (`e^{−e}`), `−1`, the real bases below `0.15`, and
+  the bases inside the Shell–Thron region away from the real axis (`i`,
+  `0.5 + 0.5i`), for which the super-logarithm does not make the tower.
+  `tet --pen 20 i 0.5` ends with `the backward orbit of -1 under the
+  super-logarithm reaches no fixed point of b^^z …`. § 5.1 has the map of
+  the bases that were tried.
 * To the left the values run into that fixed point (`e^^^(−40)` above). To
   the right they grow beyond the range of the numbers within a few units
   of height, which is an error that names the step (`2^^^4`: `tetration 3
@@ -1419,20 +1493,37 @@ $ tet -q 20 '2^^^2.5' 1                 # the operator, inside an argument (7 s)
   imaginary part `π/ln λ`: `tet --plog 20 e -5` is
   `−2.3359088656502803466 + 1.6838380783562994901i`.
 
-**The inverses.** `--plog` takes a real base above 1 and any value. The
-values of the tower have their heights at once (`1`, `0`, `−1` and the
-base: `0`, `−1`, `−2` and `1`). Any other value is followed backwards, by
-the super-logarithm, into the neighbourhood of the fixed point where its
-height can be read; the height that this gives is the one that is printed
-(with every period added it is a height too). A value that is not one of
+**The inverses.** `--plog` takes the bases that have a pentation at the
+heights that are no whole numbers, and any value. The values of the tower
+have their heights at once (`1`, `0`, `−1` and the base: `0`, `−1`, `−2`
+and `1`). Any other value is followed backwards, by the super-logarithm,
+into the neighbourhood of the fixed point where its height can be read;
+the height that this gives is the one that is printed (with every period
+added it is a height too). For a real base above 1 the period `2πi/ln λ`
+lies on the imaginary axis; for another base it does not, and of the
+heights that differ by whole periods the one beside the real axis is
+printed, so that a real height is found again
+(`tet --plog 20 2+3i '(2+3i)^^^0.5'` is `0.5`). A base inside the
+Shell–Thron region has a periodic tetration, and its pentation takes a
+value at more heights than those: the one that the way back arrives at
+is printed, and it need not be the height that the value came from
+(`tet --plog 20 0.5 '0.5^^^0.5'` is `0.7441 − 0.0716i`, whose pentation
+is the same number). A value that is not one of
 the pentation says so: above the fixed point that a base below `τ` rises
 to, `tet --plog 20 1.5 1.8` ends with `no height found: the backward orbit
 of the value under the super-logarithm does not come to the fixed point …`.
 `--proot` takes a real value above 1 and a real height above 0, and looks
-for the base among the real numbers above 1, where `b^^^h` grows with `b`;
-with the height 1 the base is the value itself, whatever it is. Both
-inverses are verified by computing the pentation of their answer again,
-and both are named like their models: `plog`, `proot`.
+for the base among the real numbers above 1, where `b^^^h` grows with `b`.
+A complex value or a complex height (the value of a size above 1, the
+height with a real part above 0) has its base among the complex numbers,
+searched by secant steps from that real base: `tet --proot 20 2+3i 3` is
+`1.8800251015866704287 + 0.12692381954344521497i`, the base with
+`b^^(b^^b) = 2 + 3i`. The equation has more than one solution there, and
+the one that the search arrives at is printed; where it arrives at none,
+that is an error. With the height 1 the base is the value itself,
+whatever it is. Both inverses are verified by computing the pentation of
+their answer again, and both are named like their models: `plog`,
+`proot`.
 
 **Zeration needs no mode.** Like the sum it is an operation of the
 arguments (§ 3.2), with one sign and four functions:
@@ -1475,9 +1566,17 @@ of the run: about a second at 30 digits for the bases above `e^{1/e}`, a
 tenth of that below, 5 s at 80 digits and 11 s at 120. `--plog` costs the
 same for a real value and 4 to 15 s for a complex one, each step of whose
 way back is a super-logarithm. `--proot` builds a pentation for every base
-that it tries: 15 s. Inside an argument all of them cost twice that and
-more, because an argument is computed twice, with more digits (§ 3.2).
-The limits are in § 8.
+that it tries: 15 s. A base that is no real number above 1 costs a few
+hundred tetrations: 0.5 to 10 s at 20 digits inside the Shell–Thron
+region, half a minute outside it on the right (`2 + 3i` 36 s, `10 + 3i`
+30 s) and two to four minutes on the left (`−2` 127 s, `−3 + 3i` 206 s).
+A complex penta-root is ten to twenty of those: seconds at a whole
+height, where a step is a tower (`2 + i` at the height 2: 16 s), half a
+minute for a base inside the region, and minutes for one outside it
+(`3 + 2i` from its pentation at the height `0.5`: 4 minutes).
+Inside an argument all of them cost twice that and more, because an
+argument is computed twice, with more digits (§ 3.2). The limits are in
+§ 8.
 
 ---
 
@@ -1550,6 +1649,7 @@ Every row is subject to branch, domain, convergence and resource limits:
 | real `b > η` | all complex heights that do not overflow; integers `≤ −2` are singular | Kneser theta mapping (§ 6.8); Kouznetsov only if that construction fails | `2^^0.5` matches the independent reference to 100 digits and `e^^0.5` to 100; several contours agree; tested from `1.44467` to `10^10000` |
 | inverses `--slog`, `--sroot` | see § 6.9 | closed form (regular bases), Newton continuation on the forward evaluators; the super-root of an integer height from 2 to 100 by a certified continuation | every result is checked by forward evaluation |
 | pentation `b^^^h` (`--pen`) and its inverses `--plog`, `--proot` | whole heights `≥ −2`: every base that has a tetration; all other complex heights: real `b > 1` | the tower of tetrations; the regular iteration of `x ↦ b^^x` at its real fixed point (§ 6.12) | equals an independent mpmath implementation in 35 digits at 54 heights of five bases, and in 33 digits at 15 penta-logarithms; Kouznetsov's constants; every inverse is checked by forward evaluation |
+| pentation of a base that is no real number above 1 | all complex heights, for the bases whose tower `−1, slog(−1), …` comes to a fixed point of `b^^z`: outside the Shell–Thron region, the negative bases but `−1`, real `0.15 ≤ b < 1`, and inside the region next to the real axis | the regular iteration at that fixed point, with gates that refuse the base (§ 6.12) | equals a second independent mpmath implementation in 20 digits at three heights of twelve bases; continues the pentation of the real bases (seven digits of the Cauchy–Riemann equations); 132 of 171 scanned bases have it (§ 5.1) |
 | complex and negative bases whose primary fixed points both repel | all complex heights that do not overflow; cuts along the real axis left of `−2` | two-sided theta mapping (§ 6.10); Kouznetsov only if that construction fails | equals the Kneser solver on the real axis and five Cauchy-solver values; three or more contours agree to 30 digits at `−2`, `3+4i`, `−1+2i`, `−0.8+0.4i`; 182 of 182 scanned bases outside the region solved |
 | `Im(b) < 0` | reflected domain | Schwarz convention | same numerical limitations as the reflected case |
 | boundary band `0.95 ≤ \|λ\| ≤ 1.05` | case-dependent | attracting inverse germ below `\|λ\| = 1`; theta mappings above it | strict-attractor fringe covered; real bases down to `1.44467` (§ 6.8), complex bases from outside down to `\|λ\| − 1 = 10⁻¹²` in seconds where the argument of `λ` is not next to a low-order root of unity (§ 6.10), and up to `\|λ\| = 0.99999` from inside at a cost that grows towards `\|λ\| = 1`; below `\|λ\| = 1` a failed regular iteration is an error; the parabolic base `η` itself and neutral multipliers remain |
@@ -1607,7 +1707,70 @@ Numerically cross-checked, **not interval-certified**:
   the plain formula in mpmath at 60 digits is wrong from the 31st digit
   on, the two powers cancelling, and the reference was taken at 150. The
   laws of § 1.4 are tested as identities.
-  Tests: `tests/phase20_pentation.rs` (11), six unit tests of
+  *Bases that are no real numbers above 1 (2 December, afternoon).* A
+  second implementation in mpmath, at 25 digits, follows the rule of
+  § 6.12 with the `tet` program for the tetration and the
+  super-logarithm: the backward orbit of `−1`, the fixed point by a secant
+  from its last points, 64 values on a circle, the Poincaré series, the
+  normalization from the orbit. It gives the 20 digits of `tet --pen` at
+  the heights `0.5`, `0.25 + 0.5i` and `−1.5` of the twelve bases `0.3`,
+  `0.5`, `0.9`, `0.7 + 0.7i`, `1.2 + 0.3i`, `1.5 + 0.1i`, `1 + i`,
+  `2 + i`, `2 + 3i`, `3 + 2i`, `−0.5 + 0.2i` and `−1.5`: every digit at
+  33 of the 36 values, and all but a unit of the last one at three.
+  *Against the tetration:* `b^^^(h+1) = b^^(b^^^h)` holds to 22 digits
+  for `1.2 + 0.3i` at three heights, and the height `−2` returns `−1` for
+  every base that is built.
+  *Against the real bases:* a step of `10⁻⁷` of the base `1.3` along the
+  imaginary axis changes `b^^^0.5` by `i` times what the same step along
+  the real axis does, to seven digits, though the two are computed by
+  different code (the Cauchy–Riemann equations of one function that is
+  analytic in the base). `(3 + 0.1i)^^^0.5 = 1.679924 + 0.015736i` and
+  `(3 + 0.25i)^^^0.5 = 1.681685 + 0.039219i` have imaginary parts in the
+  ratio `2.492` (those of the bases: `2.5`), and real parts that lie on a
+  parabola through `3^^^0.5 = 1.679587` to six digits.
+  *Inverses:* `plog(b, b^^^h) = h` for `1.2 + 0.3i`, `1 + i` and
+  `1.5 + 0.1i` at real and complex heights, and for `2 + 3i`, where the
+  height read from the orbit lies a period `1.4175 + 2.4073i` away and
+  the one beside the real axis is `0.5`. `proot` returns `1.2 + 0.3i`
+  from its pentation at the height `0.5`, `1.5 + 0.5i` from its tower
+  `b^^b`, and `3 + 2i` from `(3 + 2i)^^^0.5` to 19 digits; the base that
+  it finds for `b^^(b^^b) = 2 + 3i` has that tower by the tetration.
+  *The map of the bases.* `tet --pen 20 b 0.5` for a grid of bases above
+  the real axis, each with twenty minutes at most: the seconds that it
+  took (on a machine that ran twelve at a time; one alone takes a third
+  of that: `2 + 3i` 36 s, `10 + 3i` 30 s, `−2` 127 s), `X` for a base
+  that is refused and `T` for one without a result in that time. On the
+  real axis `-` are the bases 0 and 1 and `r` the real bases above 1,
+  which have the construction of their own.
+
+  ```
+  Im b \ Re b    -3    -2  -1.5    -1  -0.5 -0.25     0   0.1  0.25   0.5  0.75   0.9     1   1.1  1.25   1.5     2     3     5    10
+            5   995     T     T     T     T   139   137   121   141   147   115   116   116   124   127   134   117   106   105   133
+            3   801   826   934   984     T     T   188   173   189   149   173   154   141   137   154   153   126   118   105   103
+            2   738   658   669   725   964  1052     T     T   368   276     X     X     X   274   242   185   137   132   111   107
+          1.5   716   644   566   607   824   835     X     X     X     X     X     X     X     X     X     X   196   122   124    93
+            1   640   604   504   494   627     X     X     X     X     X     X     X    15    16     9    19   274   154   110   112
+          0.5   487   564   529   416   364     X     X     X     X     X     7     6     6     4     6    11   280   136    74   106
+         0.25   517   459   486   467   346   340     X     X     X    11     7     4     2     5     5     6   198   112    89   115
+          0.1   533   473   433   450   373   279   294     X    44     7     4     2     3     4     6     8   143   120    92   111
+            0   607   471   425     X   312   292     -     X     3     2     0     1     -     r     r     r     r     r     r     r
+  ```
+
+  132 of the 171 bases have their pentation. The 31 that are refused lie
+  inside the Shell–Thron region or on its edge (it reaches `1.99 + 1.19i`
+  and `0.63 + 2.00i`), but for `−1`: for 22 the super-logarithm of a
+  point of the orbit fails its own verification, for three the orbit
+  leaves the basin of the fixed point of `b^z`, for four its steps do not
+  shrink, `−1` repeats, and the tetration of `0.1` has a cut through the
+  fixed point. Beside them `2 + i`, just inside the edge, has the value
+  `−0.280 − 1.966i` of the regular tetration there, while its neighbours
+  outside continue the real bases. Fourteen more bases:
+  `0.15`, `0.2`, `0.5 + 0.2i`, `1.44 + 0.05i`, `1.45 + 0.01i`, `20 + i`,
+  `100 + 10i`, `−0.1`, `−0.75`, `−5` and `−10` have it, `0.07` and
+  `0.12` are refused like `0.1`, and `0.066`, next to `e^{−e}`, gave no
+  result.
+  Tests: `tests/phase20_pentation.rs` (15, and one of twelve minutes
+  that is not in the default tier), six unit tests of
   `src/pentation.rs` and two of `src/expression.rs`.
 * **The base `e^{1/e}` itself (14 November 2026, § 6.11).**
   *Independent references.* The same definition written separately in
@@ -2134,8 +2297,22 @@ part does not guarantee a solvable or accurate near-cut case.
   the real cut of an even height the limit from above.)
 * **Negative integer heights `h ≤ −2`** for nondegenerate bases: no finite
   value consistent with the recurrence through `F(−1)=0`; honest error.
-* **Pentation outside the real bases above 1** has the whole heights from
-  `−2` on only; any other height is an error there (§ 6.12). Its cost is
+* **Pentation at the heights that are no whole numbers** is missing for
+  the bases whose tower `−1, slog(−1), …` comes to no fixed point that
+  passes the gates of § 6.12: 0 and 1, the neutral bases, `−1` (the orbit
+  repeats), the real bases below about `0.15` (a cut of the tetration
+  passes through the fixed point: `0.12`, `0.1`), and the bases inside
+  the Shell–Thron region away from the real axis, where the
+  super-logarithm has no height for `−1` or for a later point of the
+  orbit (`i`, `0.5 + 0.5i`, `0.25 + i`, `1 + 1.5i`; § 5.1 has the map).
+  They have the whole heights from `−2` on. Outside the region a
+  pentation takes half a minute to minutes, and much longer far up on
+  the left (`−2 + 5i`: no result in twenty minutes on the machine of the
+  map). Across the edge of the region the pentation jumps, as the
+  tetration of this program does. The penta-logarithm of a base inside
+  the region need not return the height that a value came from, and the
+  penta-root of a complex value is one solution of many, found by a
+  search that may end without one. For every base the cost is
   that of the tetration of the base, many times over, so the bases next to
   `η` are slow sooner: at 25 digits `η − 10⁻⁴` takes 4 s, `η − 10⁻⁶` 23 s
   and `η − 10⁻⁹` 5 minutes; `η + 10⁻²` 6 s, `η + 10⁻³` 17 s, `η + 10⁻⁴`
@@ -3537,6 +3714,70 @@ free, which `b^^^0 = 1` fixes.
    A height far to the left needs none, and where `c λ^h` leaves the range
    of the numbers the value is `L` to every digit.
 
+**The other bases.** A base that is no real number above 1 has no real
+line to stand on, but the rule that selected `L` does not need one. For a
+real base above 1 the whole heights below `−2` are
+`−1, f⁻¹(−1), f⁻¹(f⁻¹(−1)), …`, and these points fall into `L`. For another
+base they are taken by the super-logarithm of § 6.9,
+`−1, slog(−1), slog(slog(−1)), …`, and where they come to a point at a
+steady rate, that point is a fixed point `L` of `f(z) = b^^z` that repels,
+`λ = f′(L)` being one over the rate, and `b^^^h = P(c λ^h)` as before:
+`λ^h` by the principal logarithm of the complex `λ`, and `c` from that
+orbit. Nothing is chosen here either, and for a real base above 1 it is
+the function above; a base below the real axis has the mirror image of
+its conjugate. What differs is that nothing is known beforehand about
+the tetration of such a base around `L` (where its cuts and singular
+points lie, whether the super-logarithm inverts it there), so every step
+has a gate, and a base that fails one has the whole heights only:
+
+1. *The tetration of the base* is asked for the height `1/2` first, with
+   the digits of the run: a neutral base is refused there (read with the
+   working digits it would be a base next to a neutral one, whose
+   tetration takes ever longer). Outside the Shell–Thron region one
+   two-sided theta mapping (§ 6.10) is solved and kept, if it takes the
+   first points of the orbit back to those before them; where it does not
+   (the dispatcher answers some bases by another construction) and inside
+   the region, every value comes from the dispatcher.
+2. *The orbit* is followed until three steps in a row shrink by one factor
+   (two ratios below 1 that differ by less than an eighth) and the last is
+   below `2⁻¹²` of its place. It is given up after 32 steps without a
+   smaller one, when a point repeats (the base `−1`), and where the
+   super-logarithm fails (the base `i`: it has no height for `−1`).
+3. *The fixed point.* The last steps are a geometric series, whose sum
+   places `L` to a few digits; secant steps on `f(z) − z` give the others.
+   They may not leave four times the remainder of that series, and must
+   end with `f(z) − z` at the accuracy of the tetration: where the
+   tetration is another function than the one that the super-logarithm
+   inverted, they do not.
+4. *The Taylor coefficients.* 16 values on the circle of the radius
+   `|L + 2|/4` show whether `f` is analytic well beyond it: the upper half
+   of the 16 terms has to be below `3⁻⁵` of the first ones, which they
+   are when the terms fall by `0.46` an order or faster. Otherwise the
+   circle is halved, at most 24 times (a cut through `L`: the base `0.12`).
+   On half of a circle that passed, the terms fall by more than two bits
+   an order, `p/2 + 16` values give the coefficients as in item 3 above,
+   and the last eighth of the terms must be down at the accuracy of the
+   values.
+5. *The multiplier* `λ`, the coefficient of the order 1, must have
+   `|λ| > 1` and be one over the rate of the orbit within a half.
+6. *The series of `P`*, its defect and its disk are those of items 4 and
+   5 above, with complex numbers.
+7. *The normalization.* `P` takes a value at more than one point of its
+   disk, and each would be a coordinate of an orbit point. The one of the
+   orbit is where the next step of the orbit is the step of the series,
+   `slog(P(t)) = P(t/λ)` to half of the digits, which holds near `L`,
+   where the super-logarithm is the inverse of `f` that fixes `L`; the
+   orbit is followed until it does. The height `−2` must then return `−1`.
+
+The complex bases beside the real ones above 1 continue their pentation:
+it is one function of the base there, analytic in it (§ 5.1). Inside the
+Shell–Thron region the tetration of this program is the regular one,
+another function than outside (§ 1.2), and the pentation follows it: it
+is another function there too, with a jump across the edge of the region.
+The tetration is periodic there, so `f` takes each of its values at many
+points, and a pentation is the value of heights that are no period of
+the pentation apart.
+
 **Digits.** Beside the orbit of a value a second one is computed, begun
 half of the working bits away. The distance of the two after each step,
 against the distance before, is the factor by which that tetration
@@ -3574,8 +3815,22 @@ real value below it the imaginary part `π/ln λ`. The values of the tower
 is verified: its pentation must return the value within what sixteen
 units of its last requested digit change.
 
-**The penta-root** is searched among the real bases above 1, in `ln b`,
-for a real value `z > 1` and a real height `h > 0`, where `b^^^h` grows
+For a base that is no real number above 1 the way back is the same, with
+the test of item 7 for the coordinate. `λ` is complex there, and the
+period `T = 2πi/Log λ` of the pentation is not on the imaginary axis: the
+height above, read off after `n` steps, may lie whole periods from the
+one that a real height would be found as. Of the heights `h + kT` the one
+beside the real axis is the answer: with `ξ = h Log λ` and `m` the whole
+number nearest to `Re ξ / Re Log λ`, the one whose
+`Im ξ − m Im Log λ` lies in `(−π, π]`. Every real height is of that kind,
+since `|Im Log λ| ≤ π`, so a real height is found again as itself wherever
+the way back is the chain that the value came by. For the base `2 + 3i`
+it is not the height that the formula gives: `Log λ = 1.938 + 1.141i`,
+`T = 1.4175 + 2.4073i`, and the orbit of `(2 + 3i)^^^0.5` gives
+`0.5 + T`.
+
+**The penta-root** of a real value `z > 1` at a real height `h > 0` is
+searched among the real bases above 1, in `ln b`, where `b^^^h` grows
 with the base. `b = z` is one end of a bracket (`b^^^h` is at least `b`
 from the height 1 on and at most `b` below it; from the height 2 on
 `b = e·max(ln z, 1)` lies above the root already), doubling or halving
@@ -3592,6 +3847,30 @@ of the last digit of the base change (the slope comes from a base
 end there; inside a bracket that base becomes one of its ends, so that a
 root below it is not looked for among the bases just above it.
 
+A complex value or height (`|z| > 1`, `Re h > 0`) has its base among the
+complex numbers. The search begins at the real base `b₀` whose pentation
+at the height `Re h` is `|z|`, found as above with eight digits. Two real
+bases beside it give the slope of `b^^^h − z` in `ln b`, and the step of
+Newton with that slope is the first one off the real axis: the pentation
+is analytic in the base there. Secant steps follow. A step is at most
+half a unit of `ln b`, and is halved, up to ten times, while the
+pentation at its end is no nearer to the value or there is none (a base
+that fails a gate); three steps in a row that bring it less than a
+tenth nearer end the search. The steps are made with pentations of eight
+digits until one is below `10⁻⁶`, then with those of the run; a stage
+ends without another pentation when the step after the next, at most
+this one times the ratio of the last two, would be below what the stage
+can tell.
+The conditioning is `|z|` over the slope; the pentation of the result is
+computed once more and compared with the value. The equation has many
+solutions, and this is the one that the steps arrive at: the conjugate
+value has the conjugate base. From the real base `3.92` the root of
+`(3 + 2i)^^^0.5` at `0.5` is reached in three coarse and two fine steps.
+For `2.5` at the height `0.5 + 0.25i` the search leaves the real base
+`22.4` in steps of half a unit, towards bases near `0.2 − 2.7i`, where a
+pentation takes minutes and the steps become short: there the search is
+given up, with an error.
+
 **Zeration** needs no algorithm. `zer` and `zlog` add and subtract 1 with
 the rules of a sum of the expressions (§ 3.2): digits lost to
 cancellation are computed, and a zero that only cancels is refused.
@@ -3604,7 +3883,13 @@ Cost: at 30 digits 1.3 s for a pentation of the bases 2, `e` or 10, of
 which the theta mapping takes most, and 0.1 s below `e^{1/e}`; 5 s at 80
 digits, 11 s at 120; `1.3^^^0.5` to 200 digits in 4 s and to 400 in 29 s.
 A penta-logarithm of a real value costs the same, of a complex value 4 to
-15 s; a penta-root 15 s. Not covered: § 5.3 and § 8.
+15 s; a penta-root 15 s. A base that is no real number above 1 takes
+`p/2 + 16` values of its tetration on a circle, 16 for each circle that
+is tried, and a super-logarithm for each step of its orbits: 0.5 to 10 s
+at 20 digits inside the Shell–Thron region, where a value is quick, and
+half a minute to four minutes outside it, where each value comes from
+the kept theta mapping (§ 5.1 has the times of a grid of bases). Not
+covered: § 5.3 and § 8.
 
 ---
 
@@ -3837,9 +4122,17 @@ The same contract opens `src/lib.rs`.
   There is no finite value at `h=−2` consistent with the nondegenerate
   recurrence through `F(−1)=0`. Base zero has only its integer convention;
   base one is the constant-function exception.
-* **Pentation** (§ 6.12) is the regular iteration of the tetration at its
-  real fixed point, for real bases above 1; every other base has the
-  tower of the whole heights only. Other pentations (another fixed point,
+* **Pentation** (§ 6.12) is the regular iteration of the tetration at
+  the fixed point that its tower runs into downwards: the real one for
+  the real bases above 1, and for another base the one that the points
+  `−1, slog(−1), …` come to, if they come to one. The bases 0 and 1, the
+  neutral bases, `−1`, the real bases below about `0.15` and the bases
+  inside the Shell–Thron region away from the real axis have the tower
+  of the whole heights only (§ 5.3). It rests on the tetration and the
+  super-logarithm of this program as they are: where they are two
+  functions (inside and outside the region), so is the pentation, and
+  where the super-logarithm has no answer, there is none.
+  Other pentations (another fixed point,
   another condition at infinity) are other functions, and none of them is
   offered. It is periodic with cuts (§ 3.4), so its inverse in the height
   is many-valued: the penta-logarithm returns the height that the backward
@@ -4160,6 +4453,31 @@ expects the `install` recipe as it was before `make static install` (20
 November) and fails without this change as well. The slow suites 13–15
 and the Cauchy test of phase 11 were not repeated: nothing that they
 reach was changed.
+
+The run of the afternoon of 2 December was made on the tree with the
+pentation of the bases that are no real numbers above 1, on a second
+machine (FreeBSD 15.1, 16 processors), one target at a time with three
+test threads: 349 tests in 19 targets, phase 20 with 15 (six and a half
+minutes there, three on the first machine) and every other target with
+the counts of the morning; `cargo clippy` and `cargo fmt --check` are
+clean, the web server passed its 124 tests, and all 21 Python tests
+pass. The test of the `install` recipe that had failed was stale; the
+one that replaced it runs the dry run of both makes into an empty
+directory, and found that GNU make installed in a dry run (§ 2.2). New
+tests: `t2013` (13 values of six bases against the second independent
+implementation, the mirror image, the tower), `t2014` (the functional
+equation with the tetration at three heights of `1.2 + 0.3i`,
+penta-logarithms that find the height again and one, of the base `0.5`,
+that finds another height with the same pentation, the Cauchy–Riemann
+equations at the base `1.3`), `t2015` (penta-roots of complex values, at
+a whole height and at `0.5`), and `t2016`, which is not in the default
+tier (bases outside the Shell–Thron region: two references, the
+penta-logarithm beside the real axis, the Cauchy–Riemann equations at
+the base 3, a penta-root with its tower; it passed there in twelve
+minutes). `t2006`, `t2007`, `t2009` and `t2010` say what the bases
+without a pentation answer now, and one unit test of `src/expression.rs`
+with them. Nothing that the slow suites 13–15 and the Cauchy test of
+phase 11 reach was changed.
 
 ## 11. References
 

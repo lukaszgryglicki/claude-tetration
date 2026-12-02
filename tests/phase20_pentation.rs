@@ -10,6 +10,15 @@
 //! the `tet` program as it was before this module, run as a black box.
 //! `t2003` holds the pentation against the tetration of this crate, and
 //! `t2004` against the constants that Kouznetsov printed in 2014.
+//!
+//! The references of `t2013` and `t2016`, for the bases that are no real
+//! numbers above 1, come from a second independent implementation in mpmath
+//! at 25 digits: the backward orbit of -1 under the super-logarithm, the
+//! fixed point of `b^^z` that it approaches by a secant from its last
+//! points, the Taylor coefficients there by the trapezoid rule on a circle
+//! of 64 points, the Poincare series from them, and its normalization from
+//! that orbit. The tetration and the super-logarithm in it are the `tet`
+//! program, run as a black box.
 
 use std::process::{Command, Output};
 
@@ -694,9 +703,12 @@ fn t2006_the_penta_logarithm() {
     for (base, target, reason) in [
         ("1.2", "1.5", "b^^x stays below"),
         ("e", "-1e30", "too far below zero"),
-        ("i", "2", "penta-logarithm: at heights other than"),
-        ("0.5", "2", "it takes a real base above 1"),
-        ("1", "2", "it takes a real base above 1"),
+        ("i", "2", "reaches no fixed point of b^^z"),
+        (
+            "1",
+            "2",
+            "the bases 0 and 1 have the tower of the whole heights only",
+        ),
     ] {
         let error = tetration::plog_complex_str("20", base, target).unwrap_err();
         assert!(error.contains(reason), "plog({base}, {target}): {error}");
@@ -727,13 +739,27 @@ fn t2007_the_penta_root_of_a_tower() {
     for target in ["7", "0.5", "3-2i", "-4"] {
         assert_eq!(value(&proot("20", target, "1")), written(target));
     }
-    // The base is searched among the real numbers above 1.
+    // A value that is not real has a complex base: here b^^b = 2 + i.
+    let root = proot("20", "2+i", "2");
+    assert!(
+        agree(
+            &value(&root),
+            &number("1.7688763028835199459", "0.28895596521754457450"),
+            18
+        ),
+        "{root:?}"
+    );
+    let tower = tetration::tetrate_complex_str("20", &joined(&root), &joined(&root)).unwrap();
+    assert!(agree(&value(&tower), &written("2+i"), 17), "{tower:?}");
+    // A real value has its base among the real numbers above 1, and so is
+    // above 1 itself, at a height above 0; no value has one at a height
+    // whose real part is not above 0.
     for (target, height) in [
         ("-4", "2"),
         ("4", "-1"),
         ("4", "0"),
         ("4", "i"),
-        ("2+i", "2"),
+        ("2+i", "-1+i"),
         ("0.5", "2"),
         ("1", "2"),
     ] {
@@ -799,6 +825,19 @@ fn t2009_the_modes_of_the_program() {
         ok(&["-q", "--proot", "20", "7", "0", "1", "0"]),
         pair("7.0000000000000000000", "0")
     );
+    // A base that is no real number above 1: complex values.
+    assert_eq!(
+        ok(&["-q", "--pen", "20", "0.5", "0.5"]),
+        pair("6.3438903708653858964e-1", "1.2279159076161939832e-1")
+    );
+    assert_eq!(
+        ok(&["-q", "--pen", "20", "1.2", "0.3", "0.25", "0.5"]),
+        pair("1.0466255949603033026", "2.5059012501639389787e-1")
+    );
+    assert_eq!(
+        ok(&["-q", "--plog", "20", "1.2+0.3i", "1.2+0.3i"]),
+        pair("1.0000000000000000000", "0")
+    );
     // Pentation and zeration in the numbers of every mode.
     assert_eq!(
         ok(&["-q", "20", "2^^^2", "zer(9, 1)"]),
@@ -841,15 +880,21 @@ fn t2009_the_modes_of_the_program() {
     for (arguments, reason) in [
         (
             vec!["-q", "--pen", "20", "i", "0.5"],
-            "error: pentation: at heights other than the whole numbers from -2 on",
+            "error: pentation: the backward orbit of -1 under the super-logarithm reaches no \
+             fixed point of b^^z",
+        ),
+        (
+            vec!["-q", "--pen", "20", "towermin", "0.5"],
+            "error: pentation: the tetration of the base 6.59880358453e-2 has no heights but \
+             the whole ones",
         ),
         (
             vec!["-q", "--pen", "20", "2", "4"],
             "error: pentation: tetration 3 of 3 on the way",
         ),
         (
-            vec!["-q", "--plog", "20", "0.5", "2"],
-            "error: penta-logarithm: at heights other than",
+            vec!["-q", "--plog", "20", "1", "2"],
+            "error: penta-logarithm: the bases 0 and 1 have the tower of the whole heights only",
         ),
         (
             vec!["-q", "--proot", "20", "-4", "2"],
@@ -917,32 +962,314 @@ fn t2010_what_pentation_does_not_take() {
             "{name}"
         );
     }
-    // Heights that are no whole numbers from -2 on take a real base above 1.
+    // Heights that are no whole numbers from -2 on: the bases 0 and 1 have
+    // none, a neutral base has no tetration to iterate, and the backward
+    // orbit of -1 has to reach a fixed point (for the base i the
+    // super-logarithm does not make its first step).
     let half = Complex::with_val_64(prec, (cnum::parse_float("0.5", prec).unwrap(), 0));
-    for base in [
-        number(0, 1),
-        number(-2, 0),
-        number(1, 0),
-        number(0, 0),
-        half.clone(),
+    let neutral = tetration::expression::complex("e^(-e)", prec).unwrap();
+    let tower_only = "the bases 0 and 1 have the tower of the whole heights only";
+    for (base, reason) in [
+        (number(1, 0), tower_only),
+        (number(0, 0), tower_only),
+        (neutral.clone(), "has no heights but the whole ones"),
+        (number(0, 1), "reaches no fixed point of b^^z"),
     ] {
-        let error = pentation::pentate(&base, &half, prec, 20).unwrap_err();
-        assert!(
-            error.contains("it takes a real base above 1"),
-            "{base}: {error}"
-        );
-        for height in [number(-3, 0), number(2, 1)] {
+        for height in [half.clone(), number(-3, 0), number(2, 1)] {
             let error = pentation::pentate(&base, &height, prec, 20).unwrap_err();
-            assert!(
-                error.contains("it takes a real base above 1"),
-                "{base}: {error}"
-            );
+            assert!(error.starts_with("pentation: "), "{base}: {error}");
+            assert!(error.contains(reason), "{base}: {error}");
         }
+    }
+    for (base, reason) in [
+        (number(1, 0), tower_only),
+        (number(0, 0), tower_only),
+        (neutral, "has no heights but the whole ones"),
+    ] {
+        let error = pentation::plog(&base, &half, prec, 20).unwrap_err();
+        assert!(error.contains(reason), "{base}: {error}");
+    }
+    // The penta-root: a real value above 1 at a real height above 0, or a
+    // value of a size above 1 at a height with a real part above 0.
+    let small = Complex::with_val_64(prec, (half.real(), half.real()));
+    for (value, height) in [
+        (number(-4, 0), number(2, 0)),
+        (half.clone(), number(2, 0)),
+        (number(2, 0), number(-1, 0)),
+        (number(2, 0), number(0, 0)),
+        (small, number(2, 0)),
+        (number(2, 1), number(-1, 1)),
+        (number(2, 1), number(0, 1)),
+    ] {
+        let error = pentation::proot(&value, &height, prec, 20).unwrap_err();
+        assert!(
+            error.starts_with("penta-root: takes a real value above 1 and a real height above 0"),
+            "{value} {height}: {error}"
+        );
     }
     // A real base above 1 has them all: below -2 the pentation goes on to
     // its limit, the fixed point of b^^x.
     let low = pentation::pentate(&number(2, 0), &number(-3, 0), prec, 20).unwrap();
     assert!(low.imag().is_zero() && *low.real() < -1.5 && *low.real() > -1.75);
+}
+
+#[test]
+fn t2013_bases_that_are_no_real_numbers_above_one() {
+    // The regular iteration of b^^z at the fixed point that the backward
+    // orbit of -1 reaches, against the independent references. A real base
+    // below 1 has complex values at real heights: its tetration has them.
+    for (base, height, re, im) in [
+        (
+            "0.5",
+            "0.5",
+            "0.63438903708653858964",
+            "0.12279159076161939832",
+        ),
+        (
+            "0.5",
+            "0.25+0.5i",
+            "0.60280675042953756676",
+            "0.11164835367338285345",
+        ),
+        (
+            "0.5",
+            "-1.5",
+            "0.64109393090096093566",
+            "-0.00091430848161114692678",
+        ),
+        (
+            "0.3",
+            "0.5",
+            "0.54897564519203296243",
+            "0.12721330181899653041",
+        ),
+        (
+            "0.3",
+            "0.25+0.5i",
+            "0.51847017149981899473",
+            "0.15538509481284532422",
+        ),
+        (
+            "0.9",
+            "0.5",
+            "0.89834711410088593727",
+            "0.0035103047296216347604",
+        ),
+        (
+            "0.9",
+            "-1.5",
+            "0.90409632498346478702",
+            "0.000035911119788478107501",
+        ),
+        (
+            "1.2+0.3i",
+            "0.5",
+            "1.195566185436046496",
+            "0.17341837374103041787",
+        ),
+        (
+            "1.2+0.3i",
+            "0.25+0.5i",
+            "1.0466255949603033026",
+            "0.25059012501639389787",
+        ),
+        (
+            "1.2+0.3i",
+            "-1.5",
+            "-0.57275115444756402136",
+            "0.041176118407019358535",
+        ),
+        (
+            "1+i",
+            "0.5",
+            "1.3681485570570836686",
+            "0.47078571076559038998",
+        ),
+        (
+            "1+i",
+            "-1.5",
+            "-0.52404588342735231917",
+            "0.070470503014807365415",
+        ),
+        (
+            "0.7+0.7i",
+            "0.5",
+            "1.1898257096310523682",
+            "0.53721423744450458459",
+        ),
+    ] {
+        let found = pen("20", base, height);
+        assert!(
+            agree(&value(&found), &number(re, im), 18),
+            "{base}^^^({height}) = {found:?}"
+        );
+    }
+    // The base below the real axis is the mirror image.
+    let above = pen("20", "1.2+0.3i", "0.25+0.5i");
+    let below = pen("20", "1.2-0.3i", "0.25-0.5i");
+    assert_eq!(below.0, above.0);
+    assert_eq!(below.1, format!("-{}", above.1));
+    // The whole heights are the tower, as for every base.
+    for (base, height, expected) in [
+        ("0.5", "-2", "-1"),
+        ("1.2+0.3i", "0", "1"),
+        ("1.2+0.3i", "1", "1.2+0.3i"),
+        ("1.2+0.3i", "2", "(1.2+0.3i)^^(1.2+0.3i)"),
+        ("0.5", "3", "0.5^^(0.5^^0.5)"),
+    ] {
+        let found = pen("20", base, height);
+        assert!(
+            agree(&value(&found), &written(expected), 19),
+            "{base}^^^{height} = {found:?}"
+        );
+    }
+    assert_eq!(pen("20", "0.5", "-1"), ("0".to_string(), "0".to_string()));
+}
+
+#[test]
+fn t2014_the_equations_of_a_complex_base() {
+    // b^^^(h + 1) = b^^(b^^^h), with the tetration of this crate.
+    let base = "1.2+0.3i";
+    for height in ["0.5", "0.25+0.5i", "-1.5"] {
+        let lower = pen("25", base, height);
+        let upper = pen("25", base, &format!("({height}) + 1"));
+        let step = tetration::tetrate_complex_str("25", base, &joined(&lower)).unwrap();
+        assert!(
+            agree(&value(&upper), &value(&step), 22),
+            "{base}^^^({height} + 1) = {upper:?}, its tetration step {step:?}"
+        );
+        // The penta-logarithm finds the height again.
+        let back = plog("20", base, &joined(&lower));
+        assert!(
+            agree(&value(&back), &written(height), 17),
+            "plog({base}, {base}^^^({height})) = {back:?}"
+        );
+    }
+    // The values of the tower have their heights at once.
+    assert_eq!(plog("20", base, base).0, "1.0000000000000000000");
+    assert_eq!(plog("20", "0.5", "1"), ("0".to_string(), "0".to_string()));
+    assert_eq!(plog("20", "0.5", "0").0, "-1.0000000000000000000");
+    // The tetration of a base inside the Shell-Thron region is periodic, and
+    // so a pentation is the value of more than one height that are no
+    // period of the pentation apart: the penta-logarithm gives the one that
+    // its backward orbit reaches, here another one than 0.5, whose
+    // pentation is the same value.
+    let value_of_half = pen("20", "0.5", "0.5");
+    let other = plog("20", "0.5", &joined(&value_of_half));
+    assert!(
+        agree(
+            &value(&other),
+            &number("0.74409285098294181418", "-0.071622291784586517742"),
+            17
+        ),
+        "{other:?}"
+    );
+    let again = pen("20", "0.5", &joined(&other));
+    assert!(
+        agree(&value(&again), &value(&value_of_half), 17),
+        "{again:?}"
+    );
+    // The pentation of the complex bases continues that of the real ones:
+    // a step of the base along the imaginary axis changes the value by i
+    // times what the same step along the real axis does (the real bases are
+    // computed by other code, at their real fixed point).
+    let at = |base: &str| value(&pen("25", base, "0.5"));
+    let prec = wide();
+    let here = at("1.3");
+    let along = Complex::with_val_64(prec, &at("1.3 + 1e-7") - &here);
+    let across = Complex::with_val_64(prec, &at("1.3 + 1e-7*i") - &here);
+    let turned = Complex::with_val_64(prec, &along * Complex::with_val_64(prec, (0, 1)));
+    let gap = cnum::abs(&Complex::with_val_64(prec, &across - &turned), prec);
+    assert!(
+        gap <= cnum::abs(&along, prec) * cnum::epsilon(5, prec),
+        "along {along}, across {across}"
+    );
+}
+
+#[test]
+fn t2015_the_penta_root_of_complex_values() {
+    // A tower: the base b with b^^b = z, for a complex z.
+    let target = pen("25", "1.5+0.5i", "2");
+    let root = proot("20", &joined(&target), "2");
+    assert!(agree(&value(&root), &written("1.5+0.5i"), 18), "{root:?}");
+    // The value below the real axis has the mirror image.
+    let mirrored = (target.0.clone(), format!("-{}", target.1));
+    let below = proot("20", &joined(&mirrored), "2");
+    assert_eq!(below.0, root.0);
+    assert_eq!(below.1, format!("-{}", root.1));
+    // A height that is no whole number: every step of the search is the
+    // pentation of a complex base.
+    let target = pen("20", "1.2+0.3i", "0.5");
+    let root = proot("12", &joined(&target), "0.5");
+    assert!(agree(&value(&root), &written("1.2+0.3i"), 10), "{root:?}");
+    // With the height 1 the base is the value itself, whatever it is.
+    assert_eq!(
+        proot("20", "-3+4i", "1"),
+        (
+            "-3.0000000000000000000".to_string(),
+            "4.0000000000000000000".to_string()
+        )
+    );
+}
+
+/// The bases outside the Shell-Thron region, whose tetration is the
+/// two-sided theta mapping: a pentation of one takes one to five minutes.
+#[test]
+#[ignore = "about fifteen minutes: pentations of complex bases outside the Shell-Thron region"]
+fn t2016_bases_outside_the_shell_thron_region() {
+    for (base, height, re, im) in [
+        (
+            "2+3i",
+            "0.5",
+            "1.8131742235933397117",
+            "0.42562155805113219578",
+        ),
+        (
+            "3+2i",
+            "0.25+0.5i",
+            "1.022324932318367729",
+            "0.61814479547962830312",
+        ),
+    ] {
+        let found = pen("20", base, height);
+        assert!(
+            agree(&value(&found), &number(re, im), 18),
+            "{base}^^^({height}) = {found:?}"
+        );
+    }
+    // The pentation has the period 2 pi i / ln(lambda) in the height, which
+    // for these bases is not on the imaginary axis: of the heights of a
+    // value the penta-logarithm gives the one beside the real axis.
+    let back = plog(
+        "20",
+        "2+3i",
+        "1.8131742235933397117 + 0.42562155805113219578*i",
+    );
+    assert!(agree(&value(&back), &written("0.5"), 16), "{back:?}");
+    // Next to the real bases above e^(1/e) the pentation continues theirs.
+    let at = |base: &str| value(&pen("20", base, "0.5"));
+    let prec = wide();
+    let here = at("3");
+    let along = Complex::with_val_64(prec, &at("3 + 1e-4") - &here);
+    let across = Complex::with_val_64(prec, &at("3 + 1e-4*i") - &here);
+    let turned = Complex::with_val_64(prec, &along * Complex::with_val_64(prec, (0, 1)));
+    let gap = cnum::abs(&Complex::with_val_64(prec, &across - &turned), prec);
+    assert!(
+        gap <= cnum::abs(&along, prec) * cnum::epsilon(3, prec),
+        "along {along}, across {across}"
+    );
+    // A penta-root whose search leaves the real bases above e^(1/e).
+    let root = proot("20", "2+3i", "3");
+    assert!(
+        agree(
+            &value(&root),
+            &number("1.8800251015866704287", "0.12692381954344521497"),
+            17
+        ),
+        "{root:?}"
+    );
+    let image = pen("18", &joined(&root), "3");
+    assert!(agree(&value(&image), &written("2+3i"), 16), "{image:?}");
 }
 
 #[test]

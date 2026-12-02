@@ -91,6 +91,17 @@ function showArguments() {
     input.autocapitalize = 'off';
     row.append(label, input);
     box.append(row);
+    // Below the field of a number, or below the second of its two parts:
+    // what the number may be, from the list of the page.
+    const source = name.endsWith('_re')
+      ? null
+      : document.querySelector(`#domains [data-for="${func}.${number}"] span`);
+    if (source) {
+      const hint = document.createElement('p');
+      hint.className = 'hint domain';
+      hint.textContent = source.textContent;
+      box.append(hint);
+    }
   }
 }
 

@@ -2010,7 +2010,15 @@ mod tests {
             ("lzinv(3, 3, 2)", "lzinv: b^x = b^y"),
             ("lzinv(i, i, 2)", "lzinv: b^x = b^y"),
             ("lzer(0, i*pi, e)", "cancels below every precision tried"),
-            ("pen(i, 0.5)", "pen: pentation: at heights other than"),
+            (
+                "pen(i, 0.5)",
+                "pen: pentation: the backward orbit of -1 under the super-logarithm reaches \
+                 no fixed point of b^^z",
+            ),
+            (
+                "pen(1, 0.5)",
+                "pen: pentation: the bases 0 and 1 have the tower",
+            ),
             ("2^^^^3", "unexpected '^'"),
             ("^^^2", "unexpected ^^^"),
             ("∘3", "unexpected '∘'"),

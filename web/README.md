@@ -183,6 +183,14 @@ and options. At its end the page has links to the views of the server: what
 it is asked for, what it keeps and what runs now
 ([The journal and its views](#the-journal-and-its-views)).
 
+Below each field stands what its number may be for the chosen function:
+the bases, heights and values that `tet` computes it for (the table of
+`tet --help`; the README of `tet`, § 3.4 and § 8, says why). Under the
+fields the line `What each function takes` unfolds the same for all the
+functions at once. With a script the lines below the fields are taken from
+that list when another function is chosen; without one the server writes
+them with the fields.
+
 The page needs no JavaScript. Its form is sent to the server as it is
 (`GET /?format=html&prec=20&func=tet&numbers=2&base=2&height=0.5`), and the
 server answers with the same page with the result in it. It works in text

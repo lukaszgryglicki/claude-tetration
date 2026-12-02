@@ -5,26 +5,49 @@ const USAGE: &str = "\
 Usage: tet [--quiet|--silent|-q] <precision_digits> <base_re> <base_im> <height_re> <height_im>
        tet [-q] --slog|--ate   <precision_digits> <base_re> <base_im> <value_re> <value_im>
        tet [-q] --sroot|--ssrt <precision_digits> <value_re> <value_im> <height_re> <height_im>
+       tet [-q] --pen          <precision_digits> <base_re> <base_im> <height_re> <height_im>
+       tet [-q] --plog         <precision_digits> <base_re> <base_im> <value_re> <value_im>
+       tet [-q] --proot        <precision_digits> <value_re> <value_im> <height_re> <height_im>
        tet [-q] <precision_digits> <base> <height>
        tet [-q] --slog|--ate   <precision_digits> <base> <value>
        tet [-q] --sroot|--ssrt <precision_digits> <value> <height>
+       tet [-q] --pen          <precision_digits> <base> <height>
+       tet [-q] --plog         <precision_digits> <base> <value>
+       tet [-q] --proot        <precision_digits> <value> <height>
 
   Computes complex tetration F_b(h), where F_b(0) = 1 and F_b(z+1) = b^F_b(z).
   The three modes concern one equation, b^^h = value (that is, F_b(h) = value):
   give two of base, height and value, and the third is printed. Each of the
   two is written as two real numbers, its real part then its imaginary part,
   or as one complex number: tet 30 1.5 0.5 1 0.7 is tet 30 1.5+0.5i 1+0.7i.
+  Three more modes do the same for pentation, b^^^h = value.
 
-    mode               arguments (after digits)   prints                   like
-    no flag            base b, height h           value b^^h               b^h
-    --slog  | --ate    base b, value              height h: b^^h = value   log_b(value)
-    --sroot | --ssrt   value, height h            base b: b^^h = value     value^(1/h)
+    mode               arguments (after digits)   prints                    like
+    no flag            base b, height h           value b^^h                b^h
+    --slog  | --ate    base b, value              height h: b^^h = value    log_b(value)
+    --sroot | --ssrt   value, height h            base b: b^^h = value      value^(1/h)
+    --pen              base b, height h           value b^^^h               b^^h
+    --plog             base b, value              height h: b^^^h = value   --slog
+    --proot            value, height h            base b: b^^^h = value     --sroot
 
   --slog  (alias --ate, arc-tetration): super-logarithm.
   --sroot (alias --ssrt): super-root; the value comes first, the height second.
   Both verify their answer by computing b^^h again, and fail when there is no
   solution they can find and verify. The flags may stand anywhere on the
   command line.
+
+  --pen: pentation, the operation after tetration: b^^^0 = 1 and
+  b^^^(h+1) = b^^(b^^^h), so b^^^1 = b, b^^^2 = b^^b, b^^^3 = b^^(b^^b).
+  A whole height from -2 on is that tower, for every base. Any other height,
+  real or complex, takes a real base above 1: there the pentation is the one
+  that is analytic at its limit for h -> -infinity, which is the fixed point
+  of z -> b^^z between -2 and -1 (regular iteration).
+  --plog (penta-logarithm) and --proot (penta-root) are its two inverses, and
+  verify their answer by computing b^^^h again. --proot takes a real value
+  above 1 and a real height above 0.
+
+  Zeration, the operation before addition, needs no mode: it is the function
+  zer of the expressions below, a∘b = b + 1 (see the functions).
 
 Arguments:
   precision_digits     positive integer; number of decimal digits of precision
@@ -38,12 +61,16 @@ Arguments:
 
     numbers      12, -0.5, 1e-30, and i (or j) for the imaginary unit
     constants    the names listed below: pi, e, eta, ...
-    operators    + - * / ^ (or **), ^^ for tetration, and brackets
+    operators    + - * / ^ (or **), ^^ for tetration, ^^^ for pentation,
+                 ∘ for zeration, and brackets
     products     need no sign: 2pi, 3i, 2(1+i)
     functions    the names listed below: sqrt(2), ln(3), tet(b, h), ...
 
   A leading sign binds less than ^, and ^ less than ^^; both group from the
   right: -2^2 = -4, 2^3^2 = 2^9, 2^^3^2 = (2^^3)^2. There are no variables.
+  ^^^ binds more than ^^ and groups from the right as well: 2^^2^^^2 is
+  2^^(2^^^2). The sign of zeration binds less than + and groups from the
+  left: 1∘2+3 = 1∘(2+3), 1∘2∘3 = (1∘2)∘3.
   With four numbers each of them must be real, a complex one is an error:
   re(z) is the real part of anything. With two numbers each is complex, so
   2 1 0.5 0 and 2+i 0.5 are the same base and height.
@@ -63,7 +90,8 @@ Functions (z, w complex; x, y real; names with the same meaning share a line):
 
 Output (on stdout):
   Two lines: real part on line 1, imaginary part on line 2, of the value
-  (of the height with --slog, of the base with --sroot).
+  (of the height with --slog and --plog, of the base with --sroot and
+  --proot).
 
 Diagnostics:
   Algorithm choice and per-iteration diagnostics print to stderr by
@@ -84,7 +112,17 @@ Examples:
   tet --slog 30 2 16      # the same
   tet --sroot 30 16 0 3 0 # the base b with b^^3 = 16, i.e. 2
   tet --sroot 30 16 3     # the same
+  tet --pen 30 2 3        # 2^^^3 = 2^^(2^^2) = 65536
+  tet --pen 30 e 0.5      # e^^^0.5 = 1.63232474043606311847619515530
+  tet --plog 30 2 65536   # the height h with 2^^^h = 65536, i.e. 3
+  tet --proot 30 65536 3  # the base b with b^^^3 = 65536, i.e. 2
+  tet 30 '2^^^0.5' '1∘1'  # (2^^^0.5)^^2: pentation and zeration as operators
 ";
+
+/// A function of two complex numbers, and the same with each number as its
+/// real and its imaginary part.
+type Complex = fn(&str, &str, &str) -> Result<(String, String), String>;
+type Parts = fn(&str, &str, &str, &str, &str) -> Result<(String, String), String>;
 
 fn usage() -> String {
     USAGE
@@ -100,36 +138,61 @@ fn main() -> ExitCode {
         .any(|arg| matches!(arg.as_str(), "--quiet" | "--silent" | "-q"));
     args.retain(|arg| !matches!(arg.as_str(), "--quiet" | "--silent" | "-q"));
     tetration::cnum::set_quiet(quiet);
-    let slog = args
+    // The functions other than tetration, each with its flags.
+    let modes: [(&[&str], Complex, Parts); 5] = [
+        (
+            &["--slog", "--ate"],
+            tetration::slog_complex_str,
+            tetration::slog_str,
+        ),
+        (
+            &["--sroot", "--ssrt"],
+            tetration::sroot_complex_str,
+            tetration::sroot_str,
+        ),
+        (
+            &["--pen"],
+            tetration::pentate_complex_str,
+            tetration::pentate_str,
+        ),
+        (
+            &["--plog"],
+            tetration::plog_complex_str,
+            tetration::plog_str,
+        ),
+        (
+            &["--proot"],
+            tetration::proot_complex_str,
+            tetration::proot_str,
+        ),
+    ];
+    let flagged = |flags: &[&str]| args.iter().skip(1).any(|arg| flags.contains(&arg.as_str()));
+    let chosen: Vec<(Complex, Parts)> = modes
         .iter()
-        .skip(1)
-        .any(|arg| matches!(arg.as_str(), "--slog" | "--ate"));
-    let sroot = args
-        .iter()
-        .skip(1)
-        .any(|arg| matches!(arg.as_str(), "--sroot" | "--ssrt"));
-    args.retain(|arg| !matches!(arg.as_str(), "--slog" | "--ate" | "--sroot" | "--ssrt"));
+        .filter(|(flags, ..)| flagged(flags))
+        .map(|(_, complex, parts)| (*complex, *parts))
+        .collect();
+    args.retain(|arg| {
+        !modes
+            .iter()
+            .any(|(flags, ..)| flags.contains(&arg.as_str()))
+    });
 
     if args.len() == 2 && (args[1] == "--help" || args[1] == "-h") {
         print!("{}", usage());
         return ExitCode::SUCCESS;
     }
-    let result = match &args[1..] {
-        _ if slog && sroot => None,
-        [digits, first, second] => Some(if slog {
-            tetration::slog_complex_str(digits, first, second)
-        } else if sroot {
-            tetration::sroot_complex_str(digits, first, second)
-        } else {
-            tetration::tetrate_complex_str(digits, first, second)
-        }),
-        [digits, first_re, first_im, second_re, second_im] => Some(if slog {
-            tetration::slog_str(digits, first_re, first_im, second_re, second_im)
-        } else if sroot {
-            tetration::sroot_str(digits, first_re, first_im, second_re, second_im)
-        } else {
-            tetration::tetrate_str(digits, first_re, first_im, second_re, second_im)
-        }),
+    // One mode at most: two of them are a usage error.
+    let mode: Option<(Complex, Parts)> = match chosen[..] {
+        [] => Some((tetration::tetrate_complex_str, tetration::tetrate_str)),
+        [mode] => Some(mode),
+        _ => None,
+    };
+    let result = match (mode, &args[1..]) {
+        (Some((complex, _)), [digits, first, second]) => Some(complex(digits, first, second)),
+        (Some((_, parts)), [digits, first_re, first_im, second_re, second_im]) => {
+            Some(parts(digits, first_re, first_im, second_re, second_im))
+        }
         _ => None,
     };
     let Some(result) = result else {

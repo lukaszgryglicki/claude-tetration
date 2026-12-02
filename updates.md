@@ -1,3 +1,37 @@
+# Status Update — 2026-12-02 (pentation and zeration)
+
+**Pentation**, the rank after tetration: `b^^^0 = 1`,
+`b^^^(h+1) = b^^(b^^^h)`. `tet --pen`, `--plog` and `--proot` are the value,
+the height (penta-logarithm) and the base (penta-root) of `b^^^h = z`;
+`pen`, `plog`, `proot` and the operator `^^^` are the same inside an
+argument. A whole height from `−2` on is a tower of tetrations, for every
+base. Every other height takes a real base above 1: there `x ↦ b^^x` has a
+repelling fixed point between `−2` and `−1`, and the pentation is the
+regular iteration at it (Kouznetsov's natural pentation for the base `e`,
+whose printed constants it reproduces). The new module `src/pentation.rs`
+uses the tetration only through its values: the fixed point by a root
+search, the Taylor coefficients there by a Fourier transform of values on a
+circle, the Poincaré series from them, accepted by its measured defect, and
+a second orbit beside every value for the digits that its tower costs. No
+solver of the tetration was changed. An independent implementation in
+mpmath agrees in the 35 digits asked for at 54 values of five bases, and in
+33 at 15 penta-logarithms (README § 5.1, § 6.12).
+
+**Zeration**, the rank before addition: `a∘b = zer(a, b) = b + 1`, the
+successor of the second operand, which the recurrence of the sequence
+forces on the complex numbers; its one inverse is `zlog(a, c) = c − 1`.
+Logarithmic zeration `lzer(x, y, b) = log_b(b^x + b^y)` with its inverse
+`lzinv` is a different operation, of three operands, outside the sequence
+(README § 1.4).
+
+**Limits.** Pentation outside the real bases above 1 has the whole heights
+only. Its cost is that of the tetration many times over: bases within
+`10⁻⁵` above `e^{1/e}` take minutes and closer ones do not end; a base of
+`10¹⁰⁰` does not end either (README § 5.3, § 8).
+
+**Tests.** The default tier passes with 19 more tests, 345 in 19 targets
+(README § 10).
+
 # Status Update — 2026-11-15, afternoon (all 346 tests pass; the work pauses here)
 
 **The full suite.** Every test of the crate was run on the committed tree

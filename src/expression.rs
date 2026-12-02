@@ -7,7 +7,10 @@
 //! grammar is the one of the plotters `tet-line` and
 //! `rust-opengl-complex-drawer` without their variable: an input stands for
 //! one number, and that number is computed to the precision the input is
-//! read at.
+//! read at. Beyond the plotters it has the two neighbours of the
+//! hyperoperations that they know: pentation (`^^^`, `pen`, `plog`,
+//! `proot`) above tetration, and zeration (`∘`, `zer`, `zlog`) below
+//! addition, with the logarithmic zeration (`lzer`, `lzinv`) beside it.
 //!
 //! The expression is evaluated twice, node by node: once with every
 //! operation rounded down, and once, with twenty more digits, with every
@@ -34,7 +37,7 @@ use rug::{
 };
 
 use crate::constants::{self, Named};
-use crate::{cnum, dispatch, inverse, lambertw};
+use crate::{cnum, dispatch, inverse, lambertw, pentation};
 
 type Round2 = (Round, Round);
 type Ordering2 = (Ordering, Ordering);
@@ -115,15 +118,22 @@ pub struct Function {
     pub arguments: &'static [usize],
     pub meaning: &'static str,
     apply: Apply,
+    /// The first arguments that the value does not depend on: they are
+    /// computed, and may be anything.
+    ignored: usize,
 }
 
 macro_rules! function {
     ($names:expr, $arguments:expr, $meaning:expr, $apply:expr $(,)?) => {
+        function!($names, $arguments, $meaning, $apply, 0)
+    };
+    ($names:expr, $arguments:expr, $meaning:expr, $apply:expr, $ignored:expr $(,)?) => {
         Function {
             names: &$names,
             arguments: &$arguments,
             meaning: $meaning,
             apply: $apply,
+            ignored: $ignored,
         }
     };
 }
@@ -350,6 +360,111 @@ fn lambert(z: &[Complex], level: Level) -> Result<Out, String> {
     })
 }
 
+/// `z + 1`, or `z - 1`: zeration takes the successor of its second operand,
+/// and its inverse the predecessor.
+fn beside(z: &Complex, up: bool, level: Level) -> Out {
+    let one = level.one();
+    let value = if up {
+        add(z, &one, level)
+    } else {
+        subtract(z, &one, level)
+    };
+    if is_real(z) {
+        Out::Real(value.real().clone())
+    } else {
+        Out::Complex(value)
+    }
+}
+
+/// `w` with its imaginary part in `(-pi, pi]`: the principal logarithm of
+/// `e^w`.
+fn principal(mut w: Complex, level: Level) -> Complex {
+    let pi = level.float(rug::float::Constant::Pi);
+    let turn = Float::with_val_64(level.prec, &pi * 2u32);
+    let turns = Float::with_val_64(level.prec, w.imag() / &turn).round();
+    if !turns.is_zero() {
+        let mut back = turns;
+        back.mul_assign_round(&turn, level.round);
+        w.mut_imag().sub_assign_round(&back, level.round);
+    }
+    if *w.imag() <= -pi.clone() {
+        w.mut_imag().add_assign_round(&turn, level.round);
+    } else if *w.imag() > pi {
+        w.mut_imag().sub_assign_round(&turn, level.round);
+    }
+    w
+}
+
+/// Logarithmic zeration `log_b(b^x + b^y)` and, without `sum`, its inverse
+/// `log_b(b^x - b^y)`: with `L = Log b`, `u = x L` and `v = y L` they are
+/// `Log(e^u +- e^v) / L`. The larger exponential is taken out, so that
+/// neither can overflow: the logarithm is that of `1 +- e^(v-u)`, and what
+/// it adds to `u` is brought back to the principal value.
+fn log_zeration(z: &[Complex], level: Level, sum: bool) -> Result<Out, String> {
+    let (x, y, base) = (&z[0], &z[1], &z[2]);
+    if cnum::is_zero(base) || cnum::is_one(base) {
+        return Err("takes a base other than 0 and 1".into());
+    }
+    let nothing = "b^x = b^y to the digits of the run: the logarithm of zero has no value";
+    if is_real(x) && is_real(y) && is_real(base) && positive(base.real()) {
+        let mut rate = base.real().clone();
+        rate.ln_round(level.round);
+        let (mut u, mut v) = (x.real().clone(), y.real().clone());
+        u.mul_assign_round(&rate, level.round);
+        v.mul_assign_round(&rate, level.round);
+        if !sum && u == v {
+            return Err(nothing.into());
+        }
+        // e^large (1 +- e^-gap), or e^large (e^-gap - 1) for a difference
+        // that is negative.
+        let (large, small) = if u >= v { (&u, &v) } else { (&v, &u) };
+        let mut gap = small.clone();
+        gap.sub_assign_round(large, level.round);
+        let negative = !sum && u < v;
+        let mut rest = gap;
+        if sum {
+            rest.exp_round(level.round);
+            rest.ln_1p_round(level.round);
+        } else {
+            rest.exp_m1_round(level.round);
+            rest.neg_assign();
+            rest.ln_round(level.round);
+        }
+        let mut value = large.clone();
+        value.add_assign_round(&rest, level.round);
+        value.div_assign_round(&rate, level.round);
+        if !negative {
+            return Ok(Out::Real(value));
+        }
+        // The logarithm of a negative number: i pi beside the real one.
+        let mut turn = level.float(rug::float::Constant::Pi);
+        turn.div_assign_round(&rate, level.round);
+        return Ok(Out::Complex(Complex::with_val_64(
+            level.prec,
+            (value, turn),
+        )));
+    }
+    let rate = logarithm(base, level).complex(level);
+    let (u, v) = (multiply(x, &rate, level), multiply(y, &rate, level));
+    let first = u.real() >= v.real();
+    let (large, small) = if first { (&u, &v) } else { (&v, &u) };
+    let mut inner = subtract(small, large, level);
+    inner.exp_round(level.both());
+    let one = level.one();
+    let inner = match (sum, first) {
+        (true, _) => add(&one, &inner, level),
+        (false, true) => subtract(&one, &inner, level),
+        (false, false) => subtract(&inner, &one, level),
+    };
+    if cnum::is_zero(&inner) {
+        return Err(nothing.into());
+    }
+    let mut inner = inner;
+    inner.ln_round(level.both());
+    let value = principal(add(large, &inner, level), level);
+    Ok(Out::Complex(divide(&value, &rate, level)?))
+}
+
 /// Every function, in the order of the documentation.
 pub const FUNCTIONS: &[Function] = &[
     function!(["tet"], [2], "tet(b, h) = b^^h, tetration", |z, level| {
@@ -366,6 +481,47 @@ pub const FUNCTIONS: &[Function] = &[
         [2],
         "ssrt(z, h): the base b with b^^h = z",
         |z, level| inverse::sroot(&z[0], &z[1], level.prec, level.digits).map(Out::Complex)
+    ),
+    function!(["pen"], [2], "pen(b, h) = b^^^h, pentation", |z, level| {
+        pentation::pentate(&z[0], &z[1], level.prec, level.digits).map(Out::Complex)
+    }),
+    function!(
+        ["plog"],
+        [2],
+        "plog(b, z): the height h with b^^^h = z",
+        |z, level| pentation::plog(&z[0], &z[1], level.prec, level.digits).map(Out::Complex)
+    ),
+    function!(
+        ["proot"],
+        [2],
+        "proot(z, h): the base b with b^^^h = z",
+        |z, level| pentation::proot(&z[0], &z[1], level.prec, level.digits).map(Out::Complex)
+    ),
+    function!(
+        ["zer", "hyp0"],
+        [2],
+        "zer(a, b) = a∘b = b + 1, zeration: the successor of b, whatever a",
+        |z, level| Ok(beside(&z[1], true, level)),
+        1
+    ),
+    function!(
+        ["zlog"],
+        [2],
+        "zlog(a, c) = c - 1: the b with a∘b = c, whatever a",
+        |z, level| Ok(beside(&z[1], false, level)),
+        1
+    ),
+    function!(
+        ["lzer"],
+        [3],
+        "lzer(x, y, b) = log_b(b^x + b^y), logarithmic zeration",
+        |z, level| log_zeration(z, level, true)
+    ),
+    function!(
+        ["lzinv"],
+        [3],
+        "lzinv(x, y, b) = log_b(b^x - b^y): the w with lzer(w, y, b) = x",
+        |z, level| log_zeration(z, level, false)
     ),
     function!(["sqrt"], [1], "square root", |z, level| {
         analytic(
@@ -790,6 +946,20 @@ enum Token {
 /// The operator `^^` as one symbol.
 const TETRATION: char = '⇑';
 
+/// The operator `^^^` as one symbol.
+const PENTATION: char = '⤊';
+
+/// The sign of zeration.
+const ZERATION: char = '∘';
+
+/// The function of a name of the table.
+fn function(name: &str) -> &'static Function {
+    FUNCTIONS
+        .iter()
+        .find(|function| function.names.contains(&name))
+        .expect("a function of the table")
+}
+
 fn tokens(text: &str) -> Result<Vec<Token>, String> {
     let chars: Vec<char> = text.chars().collect();
     let digit = |at: usize| chars.get(at).is_some_and(char::is_ascii_digit);
@@ -833,18 +1003,20 @@ fn tokens(text: &str) -> Result<Vec<Token>, String> {
             found.push(Token::Name(chars[start..at].iter().collect()));
         } else {
             let pair = chars.get(at + 1) == Some(&c);
+            let triple = pair && c == '^' && chars.get(at + 2) == Some(&c);
             let symbol = match c {
-                '+' | '-' | '/' | '(' | ')' | ',' => c,
+                '+' | '-' | '/' | '(' | ')' | ',' | ZERATION => c,
                 '−' => '-',
                 '×' | '·' => '*',
                 '÷' => '/',
+                '^' if triple => PENTATION,
                 '^' if pair => TETRATION,
                 '^' => '^',
                 '*' if pair => '^',
                 '*' => '*',
                 other => return Err(format!("unexpected character {other:?}")),
             };
-            at += 1 + usize::from(pair && matches!(c, '^' | '*'));
+            at += 1 + usize::from(pair && matches!(c, '^' | '*')) + usize::from(triple);
             found.push(Token::Symbol(symbol));
         }
     }
@@ -880,7 +1052,9 @@ impl Parser {
     /// `+ -` (1), then `* /` and the product without a sign of `2pi` and
     /// `3(1+i)` (2), then a leading sign (3), then `^` (4), then `^^` (5).
     /// The last two group from the right: `-2^2 = -4`, `2^-2 = 1/4`,
-    /// `2^^3^2 = (2^^3)^2`.
+    /// `2^^3^2 = (2^^3)^2`. Beyond the plotters: `^^^` (6), which groups
+    /// from the right as well, and the sign of zeration (0), the weakest:
+    /// `1∘2+3 = 1∘(2+3)`.
     fn expression(&mut self, least: u8) -> Result<Node, String> {
         let mut left = if self.take('-') {
             Node::Negate(Box::new(self.expression(3)?))
@@ -892,6 +1066,8 @@ impl Parser {
         loop {
             let after_number = matches!(self.tokens[self.at - 1], Token::Number(_));
             let (operator, strength, written) = match self.peek() {
+                Some(Token::Symbol(ZERATION)) => (ZERATION, 0, true),
+                Some(Token::Symbol(PENTATION)) => (PENTATION, 6, true),
                 Some(Token::Symbol(symbol @ ('+' | '-'))) => (*symbol, 1, true),
                 Some(Token::Symbol(symbol @ ('*' | '/'))) => (*symbol, 2, true),
                 Some(Token::Symbol('^')) => ('^', 4, true),
@@ -906,7 +1082,11 @@ impl Parser {
             }
             self.at += usize::from(written);
             let right = self.expression(strength + u8::from(strength < 4))?;
-            left = Node::Binary(operator, Box::new(left), Box::new(right));
+            left = match operator {
+                ZERATION => Node::Call(function("zer"), vec![left, right]),
+                PENTATION => Node::Call(function("pen"), vec![left, right]),
+                _ => Node::Binary(operator, Box::new(left), Box::new(right)),
+            };
         }
     }
 
@@ -924,6 +1104,7 @@ impl Parser {
             }
             Token::Name(name) => self.named(&name),
             Token::Symbol(TETRATION) => Err("unexpected ^^".into()),
+            Token::Symbol(PENTATION) => Err("unexpected ^^^".into()),
             Token::Symbol(symbol) => Err(format!("unexpected {symbol:?}")),
         }
     }
@@ -1143,7 +1324,7 @@ impl Node {
                         Failure::Error(reason) => Failure::Error(named(reason)),
                     }
                 })?;
-                let plain = arguments.iter().all(plain);
+                let plain = arguments.iter().skip(function.ignored).all(plain);
                 settled_zeros(value, [plain || free[0], plain || free[1]])
             }
         }
@@ -1688,6 +1869,201 @@ mod tests {
     }
 
     #[test]
+    fn zeration_and_pentation_inside_expressions() {
+        let prec = cnum::digits_to_bits(30);
+        let value = |text: &str| complex(text, prec).unwrap_or_else(|error| panic!("{error}"));
+        for (text, whole) in [
+            // The successor of the second operand, whatever the first.
+            ("2∘3", 4),
+            ("zer(2, 3)", 4),
+            ("hyp0(7, 1)", 2),
+            ("zer(1e99, -1)", 0),
+            ("zlog(2, 4)", 3),
+            ("zlog(7, zer(5, 41))", 41),
+            // The sign binds less than a sum and groups from the left.
+            ("1∘2+3", 6),
+            ("(1∘2)+3", 6),
+            ("1∘2∘3", 4),
+            ("2*3∘4*5", 21),
+            ("-1∘2", 3),
+            ("2∘-3", -2),
+            ("2 ∘ 3", 4),
+            // The towers of pentation, and ^^^ above ^^ from the right.
+            ("2^^^3", 65536),
+            ("pen(2, 3)", 65536),
+            ("3^^^2", 3i64.pow(27)),
+            ("5^^^1", 5),
+            ("5^^^0", 1),
+            ("5^^^-1", 0),
+            ("2^^^-2", -1),
+            ("2^^2^^^2", 65536),
+            ("2^^^1^^^5", 2),
+            ("-2^^^2", -4),
+            ("2^^^2^2", 16),
+            ("2*2^^^2", 8),
+            ("plog(2, 65536)", 3),
+            ("plog(3, 3)", 1),
+            ("proot(7, 1)", 7),
+            // Logarithmic zeration: a∘a is a + log_b(2).
+            ("lzer(3, 3, 2)", 4),
+            ("lzer(3, 3, sqrt(2))", 5),
+            ("lzer(3, 3, 1/2)", 2),
+            ("lzer(3, 3, 4)*2", 7),
+            ("lzinv(4, 3, 2)", 3),
+            ("lzinv(2, 3, 1/2)", 3),
+        ] {
+            assert_eq!(value(text), whole, "{text}");
+        }
+        assert_eq!(
+            value("zer(2+3i, 4-5i)"),
+            Complex::with_val_64(prec, (5, -5))
+        );
+        assert_eq!(value("zlog(i, 2i)"), Complex::with_val_64(prec, (-1, 2)));
+        // The operand that zeration ignores is computed, and may be anything
+        // that has a value: its zero is none of the result.
+        assert_eq!(value("zer(sin(pi), -1)"), 0);
+        assert_eq!(value("zlog(sin(1) + i*cos(1), 1)"), 0);
+        assert!(complex("zer(1/0, 2)", prec).is_err());
+        // The second one is added to, as `+` adds: digits lost to the
+        // cancellation are computed, and a zero that only cancels is refused.
+        assert_eq!(value("zer(2, 1e-40 - 1)"), value("1e-40"));
+        assert!(complex("zlog(2, 1 + sin(pi))", prec).is_err());
+        let near = |a: &Complex, b: &Complex| {
+            cnum::abs(&Complex::with_val_64(prec, a - b), prec) < cnum::epsilon(28, prec)
+        };
+        for (text, same) in [
+            // Commutative, associative, and addition distributes over it.
+            ("lzer(2, 3, e)", "ln(e^2 + e^3)"),
+            ("lzer(3, 2, e)", "lzer(2, 3, e)"),
+            ("lzer(lzer(1, 2, 3), 4, 3)", "lzer(1, lzer(2, 4, 3), 3)"),
+            ("5 + lzer(1, 2, 3)", "lzer(6, 7, 3)"),
+            (
+                "lzer(1+2i, 3-i, 2+i)",
+                "log((2+i)^(1+2i) + (2+i)^(3-i), 2+i)",
+            ),
+            ("lzinv(lzer(2, 3, e), 3, e)", "2"),
+            ("lzinv(lzer(2+i, 3-2i, 1.5+i), 3-2i, 1.5+i)", "2+i"),
+            ("lzer(lzinv(5, 3, 7), 3, 7)", "5"),
+            // The difference of a smaller and a larger power is negative.
+            ("lzinv(3, 4, 2)", "3 + i*pi/ln(2)"),
+            ("lzinv(3, 2, 1/2)", "3 - i*pi/ln(2)"),
+            // Neither power is formed: none can overflow.
+            ("lzer(1e100, 1e100, 2) - 1e100", "1"),
+            ("lzer(1e30, 1, e)", "1e30"),
+            ("lzer(-1e30, 1, e)", "1"),
+        ] {
+            assert!(near(&value(text), &value(same)), "{text}");
+        }
+        // Pentation at a height that is no whole number, with fewer digits:
+        // each value builds the function at both precisions of the pair.
+        let prec = cnum::digits_to_bits(12);
+        let value = |text: &str| complex(text, prec).unwrap_or_else(|error| panic!("{error}"));
+        for (text, same) in [("2^^^2.5", "2^^pen(2, 1.5)"), ("plog(2, 2^^^0.5)", "0.5")] {
+            let gap = Complex::with_val_64(prec, value(text) - value(same));
+            assert!(
+                cnum::abs(&gap, prec) < cnum::epsilon(11, prec),
+                "{text}: {gap}"
+            );
+        }
+        for (text, reason) in [
+            ("lzer(1, 2, 1)", "lzer: takes a base other than 0 and 1"),
+            ("lzinv(1, 2, 0)", "lzinv: takes a base other than 0 and 1"),
+            ("lzinv(3, 3, 2)", "lzinv: b^x = b^y"),
+            ("lzinv(i, i, 2)", "lzinv: b^x = b^y"),
+            ("lzer(0, i*pi, e)", "cancels below every precision tried"),
+            ("pen(i, 0.5)", "pen: pentation: at heights other than"),
+            ("2^^^^3", "unexpected '^'"),
+            ("^^^2", "unexpected ^^^"),
+            ("∘3", "unexpected '∘'"),
+            ("2∘", "the expression ends early"),
+            ("zer(1)", "zer does not take 1 arguments"),
+            ("lzer(1, 2)", "lzer does not take 2 arguments"),
+        ] {
+            let error = complex(text, prec).unwrap_err();
+            assert!(error.contains(reason), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn logarithmic_zeration_equals_independent_references() {
+        // mpmath, 60 digits (150 where the powers cancel).
+        for (text, re, im) in [
+            (
+                "lzer(2, 3, e)",
+                "3.313261687518222834048995494967855641915280085670348375",
+                "0",
+            ),
+            (
+                "lzer(3, 5, 100)",
+                "5.000021713638431334818656763792549134065548981387946265",
+                "0",
+            ),
+            (
+                "lzer(0, i*pi/2, e)",
+                "0.3465735902799726547086160607290882840377500671801276271",
+                "0.7853981633974483096156608458198757210492923498437764552",
+            ),
+            (
+                "lzer(1+2i, 3-i, 2+i)",
+                "3.031546634733082395349994436864153305140903118290392379",
+                "-0.9568542109511806329556080452529270722469884116391541237",
+            ),
+            (
+                "lzer(0.3, -1.7, 0.25)",
+                "-1.743731420625169704127033005405202177005633641172410344",
+                "0",
+            ),
+            (
+                "lzer(1, 2, -2)",
+                "0.04642032354540812805739794967614531473517486433229878977",
+                "-0.2103936242079302074624500066187461838994455574074656161",
+            ),
+            (
+                "lzer(40+3i, 41-2i, 3)",
+                "41.2082644325134738390857258075676185706548639927205044064187",
+                "-2.17250328311172512143454790420266643050469212467119584488314",
+            ),
+            (
+                "lzer(700i, 3, e)",
+                "2.95772497570702264540665400025949271960032483703368214746491",
+                "0.028255924557120830539053262480849221099355080061907548704968",
+            ),
+            (
+                "lzinv(pi, e, 10)",
+                "2.935870083499806819563668320579972114436673838377230959",
+                "0",
+            ),
+            (
+                "lzinv(e, pi, 10)",
+                "2.935870083499806819563668320579972114436673838377230959",
+                "1.3643763538418413474857836254313557702101274837239254",
+            ),
+            (
+                "lzinv(1+2i, 3-i, 2+i)",
+                "1.281786519079163681252999535750270509743897752364467027",
+                "-3.975829822978179316203562406034784221731716281737451856",
+            ),
+            (
+                "lzinv(3-i, 1+2i, 2+i)",
+                "2.970507094360677552644864856484485313667790223423019129",
+                "-1.044842080775817071074283572459719278897403635952419551",
+            ),
+            (
+                "lzer(2, 2+1e-30, e)",
+                "2.693147180559945309417232121458676568075500134360255254",
+                "0",
+            ),
+            (
+                "lzinv(2+1e-30, 2, e)",
+                "-67.0775527898213705205397436405304262280330446588631892809998",
+                "0",
+            ),
+        ] {
+            check(text, (re, im), 50, 49);
+        }
+    }
+
+    #[test]
     fn decimals_names_and_signs() {
         let prec = cnum::digits_to_bits(30);
         // A decimal number is read exactly as before.
@@ -1965,6 +2341,9 @@ mod tests {
                 let arguments = match *name {
                     "powi" | "powu" => "0.5, 3".to_string(),
                     "sroot" | "ssrt" => "1.25, 0.5".to_string(),
+                    "pen" | "plog" => "2, 0.5".to_string(),
+                    "proot" => "3, 1".to_string(),
+                    "lzinv" => "0.5, 0.25, 0.5".to_string(),
                     _ => vec!["0.5"; function.arguments[0]].join(", "),
                 };
                 let text = format!("{name}({arguments})");

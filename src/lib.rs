@@ -6,6 +6,9 @@
 //! See `dispatch::tetrate` for the algorithm-selection entry point. The CLI in
 //! `main.rs` is a thin wrapper around `tetrate_str`.
 //!
+//! Pentation `b^^^h`, the iteration of that function, and its two inverses
+//! are in `pentation`; they use the tetration only through its values.
+//!
 //! # Numerical contract
 //!
 //! Binding for every change to this crate (README § 7.1):
@@ -45,6 +48,7 @@ pub mod kouznetsov;
 pub mod lambertw;
 pub mod mt;
 mod parabolic;
+pub mod pentation;
 pub mod regions;
 pub mod schroder;
 mod schroder_complex_jumps;
@@ -175,6 +179,106 @@ pub fn sroot_complex_str(
         [Input::Number(value), Input::Number(height)],
         inverse::sroot,
         "inverse tetration",
+    )
+}
+
+/// String API for pentation: `b^^^h`, with `b^^^0 = 1` and
+/// `b^^^(h+1) = b^^(b^^^h)` (see `pentation`).
+pub fn pentate_str(
+    prec_str: &str,
+    base_re: &str,
+    base_im: &str,
+    height_re: &str,
+    height_im: &str,
+) -> Result<(String, String), String> {
+    solve_str(
+        prec_str,
+        [
+            Input::Parts(base_re, base_im),
+            Input::Parts(height_re, height_im),
+        ],
+        pentation::pentate,
+        "pentation",
+    )
+}
+
+/// `pentate_str` with the base and the height as one complex number each.
+pub fn pentate_complex_str(
+    prec_str: &str,
+    base: &str,
+    height: &str,
+) -> Result<(String, String), String> {
+    solve_str(
+        prec_str,
+        [Input::Number(base), Input::Number(height)],
+        pentation::pentate,
+        "pentation",
+    )
+}
+
+/// String API for the penta-logarithm: a height `h` with `b^^^h = z`.
+pub fn plog_str(
+    prec_str: &str,
+    base_re: &str,
+    base_im: &str,
+    value_re: &str,
+    value_im: &str,
+) -> Result<(String, String), String> {
+    solve_str(
+        prec_str,
+        [
+            Input::Parts(base_re, base_im),
+            Input::Parts(value_re, value_im),
+        ],
+        pentation::plog,
+        "inverse pentation",
+    )
+}
+
+/// `plog_str` with the base and the value as one complex number each.
+pub fn plog_complex_str(
+    prec_str: &str,
+    base: &str,
+    value: &str,
+) -> Result<(String, String), String> {
+    solve_str(
+        prec_str,
+        [Input::Number(base), Input::Number(value)],
+        pentation::plog,
+        "inverse pentation",
+    )
+}
+
+/// String API for the penta-root: the base `b` with `b^^^h = z`.
+pub fn proot_str(
+    prec_str: &str,
+    value_re: &str,
+    value_im: &str,
+    height_re: &str,
+    height_im: &str,
+) -> Result<(String, String), String> {
+    solve_str(
+        prec_str,
+        [
+            Input::Parts(value_re, value_im),
+            Input::Parts(height_re, height_im),
+        ],
+        pentation::proot,
+        "inverse pentation",
+    )
+}
+
+/// `proot_str` with the value and the height as one complex number each.
+pub fn proot_complex_str(
+    prec_str: &str,
+    value: &str,
+    height: &str,
+) -> Result<(String, String), String> {
+    solve_str(
+        prec_str,
+        [Input::Number(value), Input::Number(height)],
+        pentation::proot,
+        "inverse pentation",
     )
 }
 

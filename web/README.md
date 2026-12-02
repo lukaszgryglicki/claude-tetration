@@ -198,6 +198,13 @@ Each number is a number or a constant expression of `tet` (README § 3.2):
 `%20`, and `%2B` is a plus sign as well. (With `format=html` the query is
 read as a browser writes a form: there a `+` is a space.)
 
+Pentation and zeration (README § 3.4) have no `func` of their own: they
+are functions of such a number, and `b^^1 = b` shows one.
+`/?func=tet&base=pen(e,0.5)&height=1` is `e^^^0.5`, `base=plog(2,65536)`
+the height 3 and `base=zer(0,41)` the number 42. The modes `--pen`,
+`--plog` and `--proot` of `tet` are flags like the others: as a number
+each of them is refused.
+
 `re` and `im` are the two lines of `tet`, as strings so that no digit is
 lost; `result` says what they are (`value`, `height` or `base`); `seconds`
 is the time `tet` took; `command` is the command line to run by hand. An

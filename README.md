@@ -16,7 +16,9 @@ where it belongs:
 * **Dmitrii Kouznetsov** — the Cauchy-integral construction
   (Math. Comp. 2009), developed and stress-tested in the open on the
   forum: the computational heart of this repository until November 2026,
-  and still its fallback and its independent cross-check.
+  and still its fallback and its independent cross-check. And the natural
+  pentation of his *Evaluation of holomorphic ackermanns* (2014), which
+  § 6.12 computes for every real base above 1.
 * **[sheldonison (Sheldon Levenstein)](https://tetrationforum.org/member.php?action=profile&uid=42)** —
   [fast accurate Kneser sexp algorithm](https://tetrationforum.org/showthread.php?tid=486),
   the [fatou.gp / merged-fixed-point program](https://tetrationforum.org/showthread.php?tid=1017),
@@ -48,6 +50,11 @@ where it belongs:
 * **William Paulsen & Samuel Cowgill** — whose complex-base papers
   grew from and fed back into these community discussions; the
   two-fixed-point formulation used in § 6.10 is the one of those papers.
+* **Konstantin A. Rubtsov & Giovanni F. Romerio (KAR, GFR)** — *zeration*,
+  the operation below addition: its name, its sign `∘`, and the thread
+  [Zeration](https://tetrationforum.org/showthread.php?tid=122), in which
+  andydude, bo198214, **quickfur**, **marraco** and others worked out what
+  a rank 0 of the sequence can keep and what it has to give up (§ 1.4).
 
 This repository's companion thread on the forum is
 [Arbitrary Tetration in rust](https://tetrationforum.org/showthread.php?tid=1826)
@@ -79,6 +86,9 @@ as fallbacks, Kouznetsov's Cauchy-integral construction, warm-started
 continuation and the ε-continuation walker for the cut segment `0 < b < e^{−e}`.
 The inverses in the height (super-logarithm, `--slog`) and in the base
 (super-root, `--sroot`) are built on the same evaluators (§ 6.9).
+On top of them stands pentation `b^^^h`, the iteration of the tetration,
+with its own two inverses (`--pen`, `--plog`, `--proot`, § 6.12); below
+addition, zeration is a function of the arguments (§ 1.4).
 Unchecked Richardson and linear-surrogate answers have been removed.
 Finite-value, convergence, normalization and functional-equation checks reject
 known failures. These checks do **not** prove forward accuracy, uniqueness, or
@@ -91,10 +101,30 @@ zero imaginary part.
   (GMP/MPFR/MPC bindings) for arbitrary-precision complex arithmetic,
   [`rayon`](https://crates.io/crates/rayon) for parallel kernels.
 * **Interface:** a single CLI binary `tet`, plus a string-in/string-out
-  library API (`tetration::tetrate_str`, `slog_str`, `sroot_str`).
+  library API (`tetration::tetrate_str`, `slog_str`, `sroot_str`,
+  `pentate_str`, `plog_str`, `proot_str`).
 * **Definition used:** `F_b(0) = 1`, `F_b(z+1) = b^{F_b(z)}`, with
   method-specific branch and normalization conventions
   (§ [Conventions](#12-conventions-and-normalization)).
+* **Status (2 December 2026):** the two neighbours of the operations that
+  `tet` had (§ 1.4, § 3.4). *Pentation* `b^^^h` (`--pen`, `pen(b, h)`, the
+  operator `^^^`) is the iteration of the tetration: `b^^^0 = 1`,
+  `b^^^(h+1) = b^^(b^^^h)`. A whole height from `−2` on is a tower of
+  tetrations, for every base; at every other real or complex height it is,
+  for a real base above 1, the regular iteration of `x ↦ b^^x` at its real
+  fixed point between `−2` and `−1` (§ 6.12), Kouznetsov's natural
+  pentation for the base `e`: `e^^^0.5 = 1.63232474043606311847619515530`.
+  Its inverses are the penta-logarithm (`--plog`, the height) and the
+  penta-root (`--proot`, the base). 54 values and 15 heights agree with an
+  independent implementation to the 35 and 33 digits asked for (§ 5.1).
+  *Zeration* is the rank below addition of the same sequence, the
+  successor of its second operand: `a∘b = zer(a, b) = b + 1`, with the one
+  inverse `zlog(a, c) = c − 1`. The logarithmic zeration
+  `lzer(x, y, b) = log_b(b^x + b^y)`, with its inverse `lzinv`, is an
+  operation of three operands outside that sequence. No solver of the
+  tetration was changed: the new module uses them through their values.
+  The default tier of the tests passes with 19 more, 345 in 19 targets
+  (§ 10).
 * **Status (15 November 2026, afternoon):** every test of the crate, 346
   in all, passes on this tree: the default tier, the slow suites 13–15,
   the two ignored tests and the Cauchy-solver test of phase 11 that the
@@ -224,11 +254,13 @@ zero imaginary part.
    1. [What tetration is](#11-what-tetration-is)
    2. [Conventions and normalization](#12-conventions-and-normalization)
    3. [The base-plane geography: Shell–Thron](#13-the-base-plane-geography-shellthron)
+   4. [The neighbours: zeration and pentation](#14-the-neighbours-zeration-and-pentation)
 2. [Building from source](#2-building-from-source)
 3. [Command-line usage](#3-command-line-usage)
    1. [The inverse modes: super-logarithm and super-root](#31-the-inverse-modes-super-logarithm-and-super-root)
    2. [Constants and expressions in the arguments](#32-constants-and-expressions-in-the-arguments)
    3. [Web page and HTTP API](#33-web-page-and-http-api)
+   4. [Pentation and zeration](#34-pentation-and-zeration)
 4. [Library usage](#4-library-usage)
 5. [Coverage map](#5-coverage-map)
    1. [✅ Verified](#51--verified)
@@ -248,6 +280,7 @@ zero imaginary part.
    9. [Inverses: super-logarithm and super-root](#69-inverses-super-logarithm-and-super-root)
    10. [Two-sided theta mapping: complex, negative and cut bases](#610-two-sided-theta-mapping-complex-negative-and-cut-bases-srckneser_complexrs)
    11. [The base `e^{1/e}` itself: a parabolic fixed point](#611-the-base-e1e-itself-the-fatou-coordinate-of-a-parabolic-fixed-point-srcparabolicrs)
+   12. [Pentation: the regular iteration of the tetration](#612-pentation-the-regular-iteration-of-the-tetration-srcpentationrs)
 7. [Numerical honesty](#7-numerical-honesty)
    1. [Rules for every change](#71-rules-for-every-change)
 8. [Known limitations](#8-known-limitations)
@@ -359,6 +392,117 @@ period-doubling point). The geography drives everything:
 | outside, real `b > η` | repelling, conjugate FP pair | Kneser theta mapping (Kouznetsov Cauchy integral as fallback) |
 | outside, general complex `b` | both primary fixed points repel | two-sided theta mapping (Kouznetsov Cauchy integral as fallback) |
 | real cut `0 < b < e^{−e}` | repelling with `λ < −1` | two-sided theta mapping (ε-continuation walker as fallback) |
+
+### 1.4 The neighbours: zeration and pentation
+
+Addition, multiplication, the power and tetration are the ranks 1 to 4 of
+one sequence of operations (Goodstein, 1947), each built on the one before
+by the same recurrence:
+
+```
+a [n] (b + 1) = a [n−1] (a [n] b):    a·(b+1) = a + a·b,    a^(b+1) = a · a^b,    a^^(b+1) = a^(a^^b).
+```
+
+`tet` has the rank on either side of them as well (§ 3.4).
+
+**Zeration, the rank 0.** For `n = 1` the recurrence reads
+`a + (b + 1) = a ∘ (a + b)`: the operation below addition takes `a + b` to
+`a + b + 1`. As `a + b` is any number,
+
+```
+a ∘ b = b + 1        for all complex a and b,
+```
+
+the successor of the second operand, whatever the first is. Nothing else
+satisfies the recurrence on the complex numbers; on the natural numbers it
+is how the sequence begins in Goodstein's paper and in Ackermann's function
+(`A(0, z) = z + 1`). In the arguments of `tet` it is `a∘b`, `zer(a, b)` or
+`hyp0(a, b)`.
+
+*Its inverse.* The power has two inverses, the root and the logarithm,
+because `a^b = c` can be solved for `a` and for `b`, and so has tetration
+(the super-root and the super-logarithm). Addition and multiplication have
+two as well, which coincide because these operations are commutative.
+Zeration has one: `a∘b = c` gives `b = c − 1`, the predecessor (`zlog(a,
+c)`, named like `slog`). It has no root, because `c` does not depend on
+`a`: every `a` solves the equation when `c = b + 1`, and none otherwise.
+
+*The name.* "Zeration" and the sign `∘` are those of K. A. Rubtsov and
+G. F. Romerio, whose operation is another one: `a∘b = max(a, b) + 1` for
+`a ≠ b`, and `a∘a = a + 2`. It is commutative and keeps the rule
+`a [n] a = a [n+1] 2` (`a + a = a·2`, `a·a = a²`, hence `a∘a = a + 2`) in
+place of the recurrence, for which `a∘a` would have to be `a + 1`; its
+inverse, *deltation*, then needs numbers of a new kind (their "delta
+numbers"). The two were weighed in the forum's thread
+[Zeration](https://tetrationforum.org/showthread.php?tid=122): "it is not a
+matter of proof, but a matter of choice" (andydude), the recurrence being
+"the pure approach" and "increment" and "decrement" the plain names of what
+it gives (bo198214). `tet` takes that one: it is the rank 0 of the very
+sequence that the other operations of this program belong to, it is defined
+for complex numbers, which have no larger and smaller, and it is analytic.
+
+**Logarithmic zeration** is another answer to the same question, and not a
+rank of that sequence. Multiplication is addition seen through a logarithm,
+`x·y = b^(log_b x + log_b y)`; one more step down the same way gives
+
+```
+lzer(x, y, b) = log_b(b^x + b^y),        lzinv(x, y, b) = log_b(b^x − b^y),
+```
+
+"the operation over which addition distributes" (quickfur in that thread,
+2008; proposed as zeration by marraco, 2015): the rank below addition of
+Bennett's commutative hyperoperations (1915), and the addition of the
+logarithmic semiring. It is commutative and associative, and
+`z + lzer(x, y, b) = lzer(z + x, z + y, b)` as `z·(x + y) = z·x + z·y`. The
+base is a third operand, because every base gives an operation with these
+laws and none of them is preferred: `lzer(a, a, b) = a + log_b 2` is
+`a + 1` for the base 2, `a + 2` for `√2` and `a + ln 2` for `e`, and the
+operation tends to `max(x, y)` as the base grows and to `min(x, y)` as it
+falls to 0. Being commutative it has one inverse, `lzinv`:
+`lzer(lzinv(x, y, b), y, b) = x`. For complex operands and bases the
+logarithms are the principal ones, `Log(e^{xL} ± e^{yL})/L` with
+`L = Log b`: `lzinv(3, 4, 2)` is the logarithm of a negative number,
+`3 + (π/ln 2)i`, and the laws hold up to the period `2πi/L`. The ranks of
+this family above addition are multiplication and then
+`b^(log_b x · log_b y)`, not the power: it does not lead to tetration.
+
+**Pentation, the rank 5,** is the iteration of the tetration:
+
+```
+b^^^0 = 1,     b^^^(h+1) = b^^(b^^^h):     b^^^1 = b,    b^^^2 = b^^b,    b^^^3 = b^^(b^^b).
+```
+
+`2^^^3 = 2^^4 = 65536`, and `2^^^4 = 2^^65536` is beyond every range of
+numbers. Downwards the recurrence gives `b^^^(−1) = 0` and `b^^^(−2) = −1`
+(the heights at which `b^^x` is 1 and 0), and it does not end there as it
+does for the tetration: `b^^^(−3)` is the height at which `b^^x = −1`, a
+number between −2 and −1 (`−1.636…` for the base `e`), and the values fall
+on towards the fixed point `L` of `x ↦ b^^x` between −2 and −1 (`−1.850…`
+for `e`).
+
+For a real base above 1 that fixed point selects the pentation at every
+other height. `b^^x` is analytic there with a slope `λ` above 1, and one
+solution of the recurrence tends to `L` as an analytic function of `λ^h`
+(regular iteration, § 6.12):
+
+```
+b^^^h = P(c λ^h),     P(λw) = b^^P(w),    P(0) = L,    P′(0) = 1,    P(c) = 1.
+```
+
+It is real and increasing on the real heights, has the period `2πi/ln λ`
+and cuts along half-lines parallel to the real axis. For the base `e` it
+is the *natural pentation* of Kouznetsov (2014), with his constants
+`L = −1.85035452902718` and `ln λ = 1.86573322821` (§ 5.1):
+`e^^^0.5 = 1.63232474043606311848`, `2^^^2.5 = 8.98276424498479863710`, and
+`e^^^2.3` is about `3·10^582022936103`. For a base between 1 and Kouznetsov's
+`τ ≈ 1.63532` the tetration has two more real fixed points, and the
+pentation rises to the lower of them and stays below it (`1.5^^^h` tends
+to `1.76671…`). Every other base has the whole heights only: its tetration
+is not real on the real heights, and no fixed point of it is singled out.
+
+The two inverses are named like those of the tetration: the
+*penta-logarithm* `plog(b, z)`, the height `h` with `b^^^h = z`, and the
+*penta-root* `proot(z, h)`, the base.
 
 ---
 
@@ -481,9 +625,15 @@ $ tet 20 0 1 0.5 0      # base i
 tet [--quiet|--silent|-q] <precision_digits> <base_re> <base_im> <height_re> <height_im>
 tet [-q] --slog|--ate   <precision_digits> <base_re> <base_im> <value_re> <value_im>
 tet [-q] --sroot|--ssrt <precision_digits> <value_re> <value_im> <height_re> <height_im>
+tet [-q] --pen          <precision_digits> <base_re> <base_im> <height_re> <height_im>
+tet [-q] --plog         <precision_digits> <base_re> <base_im> <value_re> <value_im>
+tet [-q] --proot        <precision_digits> <value_re> <value_im> <height_re> <height_im>
 tet [-q] <precision_digits> <base> <height>
 tet [-q] --slog|--ate   <precision_digits> <base> <value>
 tet [-q] --sroot|--ssrt <precision_digits> <value> <height>
+tet [-q] --pen          <precision_digits> <base> <height>
+tet [-q] --plog         <precision_digits> <base> <value>
+tet [-q] --proot        <precision_digits> <value> <height>
 ```
 
 * `precision_digits` — requested decimal precision (positive integer).
@@ -503,9 +653,14 @@ tet [-q] --sroot|--ssrt <precision_digits> <value> <height>
   the height and prints the base `b` with `F_b(h) = value`. § 3.1 explains
   the arguments and how to read the results; the methods are in § 6.9.
   Without a flag the behaviour and output are unchanged.
+* `--pen`, `--plog` and `--proot` are the same three for pentation
+  `b^^^h`, the iteration of the tetration: the value, the height
+  (penta-logarithm) and the base (penta-root). § 3.4 has them, with
+  zeration, which needs no mode; the method is in § 6.12.
 
 **Output:** two lines on stdout — the real part, then the imaginary part, of
-`F_b(h)` (of the height with `--slog`, of the base with `--sroot`). Each
+`F_b(h)` (of the height with `--slog` and `--plog`, of the base with
+`--sroot` and `--proot`). Each
 number carries the requested count of significant digits. Magnitudes below 1,
 and those too large for that many digits, are written with an exponent:
 `5.0000000000000000000e-1` is `0.5`. An exact zero is printed as `0`.
@@ -849,15 +1004,21 @@ An expression is built from
 * numbers (`12`, `-0.5`, `1e-30`) and the imaginary unit `i` (or `j`);
 * the named constants of the first table below; the case of ASCII letters
   does not matter, a Greek alias is taken as written;
-* `+ - * /`, `^` (or `**`) for the power and `^^` for tetration, and
-  brackets; `−`, `×`, `·` and `÷` are read too;
+* `+ - * /`, `^` (or `**`) for the power, `^^` for tetration, `^^^` for
+  pentation and `∘` for zeration (§ 3.4), and brackets; `−`, `×`, `·` and
+  `÷` are read too;
 * products without a sign: `2pi`, `3i`, `2(1+i)`, `(1+i)(1-i)`;
 * the functions of the second table, among them tetration (`tet(b, h)`, the
-  same as `b^^h`) and its inverses (`slog` or `ate`, `ssrt` or `sroot`).
+  same as `b^^h`) and its inverses (`slog` or `ate`, `ssrt` or `sroot`),
+  pentation (`pen(b, h)`, the same as `b^^^h`) with `plog` and `proot`, and
+  the zerations (`zer`, `zlog`, `lzer`, `lzinv`).
 
 There are no variables: an argument stands for one number. A leading sign
 binds less than `^`, and `^` less than `^^`; both group from the right:
-`-2^2 = -4`, `2^-2 = 1/4`, `2^3^2 = 2^9`, `2^^3^2 = (2^^3)^2`.
+`-2^2 = -4`, `2^-2 = 1/4`, `2^3^2 = 2^9`, `2^^3^2 = (2^^3)^2`. `^^^` binds
+more than `^^` and groups from the right as well (`2^^2^^^2 = 2^^(2^^^2)`);
+`∘` binds less than `+` and groups from the left (`1∘2+3 = 1∘(2+3)`,
+`1∘2∘3 = (1∘2)∘3`).
 
 **Two numbers or four.** With two arguments after the precision each is a
 complex number: `tet 20 '2+i' '1/2'` has the base `2 + i`. With four
@@ -904,7 +1065,9 @@ differences:
   below) and is a rounding residue in the plotters: `exp(ln(-3))` is an
   error here and `−3 + 3.7e-16i` there;
 * `atan2`, `w`, `min`, `max`, `hypot`, `agm`, `lgamma`, `digamma`, `zeta`,
-  `erf`, `erfc`, `ei`, `li2` and `**` exist only here.
+  `erf`, `erfc`, `ei`, `li2` and `**` exist only here, and so do pentation
+  and zeration: `^^^`, `pen`, `plog`, `proot`, `∘`, `zer`, `hyp0`, `zlog`,
+  `lzer`, `lzinv`.
 
 **Precision.** Every operation of an expression is a correctly rounded MPFR
 or MPC operation, or a tetration of this library. The expression is
@@ -1019,6 +1182,13 @@ whole; names in one row mean the same.
 | `tet` | tet(b, h) = b^^h, tetration |
 | `slog`, `ate` | slog(b, z): the height h with b^^h = z |
 | `ssrt`, `sroot` | ssrt(z, h): the base b with b^^h = z |
+| `pen` | pen(b, h) = b^^^h, pentation |
+| `plog` | plog(b, z): the height h with b^^^h = z |
+| `proot` | proot(z, h): the base b with b^^^h = z |
+| `zer`, `hyp0` | zer(a, b) = a∘b = b + 1, zeration: the successor of b, whatever a |
+| `zlog` | zlog(a, c) = c - 1: the b with a∘b = c, whatever a |
+| `lzer` | lzer(x, y, b) = log_b(b^x + b^y), logarithmic zeration |
+| `lzinv` | lzinv(x, y, b) = log_b(b^x - b^y): the w with lzer(w, y, b) = x |
 | `sqrt` | square root |
 | `cbrt` | cube root, principal value |
 | `root` | root(z, n) = z^(1/n), principal value |
@@ -1171,6 +1341,142 @@ whatever happens to the server, and what the server keeps about its
 requests and shows to its own machine: who asks, with what, from where,
 for what, how often and how long it takes (`web/ctl.sh summary`).
 
+### 3.4 Pentation and zeration
+
+Three more modes concern the equation `b^^^h = z` of pentation (§ 1.4), as
+the first three concern `b^^h = z`: two of base, height and value are
+given, in the same order and the same forms, and the third is printed.
+
+| mode | you give | you get | like |
+|---|---|---|---|
+| `--pen` | base `b`, height `h` | the value `b^^^h` | no flag |
+| `--plog` | base `b`, value `z` | the height `h` with `b^^^h = z`: the penta-logarithm | `--slog` |
+| `--proot` | value `z`, height `h` | the base `b` with `b^^^h = z`: the penta-root | `--sroot` |
+
+```console
+$ tet -q --pen 30 e 0.5                 # e^^^0.5 (1 s)
+1.63232474043606311847619515530
+0
+$ tet -q --pen 20 2 3                   # a tower: 2^^(2^^2) = 2^^4
+65536.000000000000000
+0
+$ tet -q --pen 20 e 0.5+0.5i            # a complex height
+1.4668500150053992026
+6.9297071583261048389e-1
+$ tet -q --pen 20 e -3                  # below -2: the height at which e^^x = -1
+-1.6363583542860289796
+0
+$ tet -q --pen 20 e -40                 # far below: the fixed point of e^^x
+-1.8503545290271814185
+0
+$ tet -q --pen 20 1.5 1000              # a base below 1.63532: the fixed point it rises to
+1.7667100205369477481
+0
+$ tet -q --pen 20 e 2.3                 # the last heights before the range of the numbers ends
+3.0341655625269684931e582022936103
+0
+$ tet -q --plog 20 e 1000               # the height h with e^^^h = 1000
+1.9836914295218262320
+0
+$ tet -q --plog 20 e 2+3i               # a complex value (8 s)
+1.5344893001773102759
+5.2977074967743398021e-1
+$ tet -q --proot 20 65536 3             # the base with b^^(b^^b) = 65536 (17 s)
+2.0000000000000000000
+0
+$ tet -q --proot 20 2.5 0.5             # the base with b^^^0.5 = 2.5 (15 s)
+22.418685295536620559
+0
+$ tet -q 20 '2^^^2.5' 1                 # the operator, inside an argument (7 s)
+8.9827642449847986371
+0
+```
+
+**Which bases and heights.**
+
+* *Whole heights from `−2` on* are the tower `−1, 0, 1, b, b^^b,
+  b^^(b^^b), …`, for every base that `tet` has a tetration for, complex
+  ones included (`i^^^2 = i^^i`). A whole base that is not negative keeps
+  the whole numbers of its tower exactly. The bases 0 and 1 begin at the
+  height 0.
+* *Every other height, real or complex,* takes a real base above 1, where
+  the pentation is the regular iteration of `x ↦ b^^x` at its fixed point
+  between `−2` and `−1` (§ 1.4, § 6.12). Other bases are refused there.
+* To the left the values run into that fixed point (`e^^^(−40)` above). To
+  the right they grow beyond the range of the numbers within a few units
+  of height, which is an error that names the step (`2^^^4`: `tetration 3
+  of 3 on the way: … exponential overflow`); below `τ ≈ 1.63532` they stay
+  bounded instead, and a height of any size costs no more than a small one
+  once the tower repeats (`1.5^^^10^30`).
+* In the complex heights the pentation has the period `2πi/ln λ`
+  (`3.3677i` for `e`) and, right of the height at which it falls to minus
+  infinity half a period above the real axis (`−2.3` for `e`), a cut along
+  each of those lines. A height on a cut is read on one side of it or the
+  other. Left of that point the line carries the real values below the
+  fixed point, which is why the penta-logarithm of such a value has the
+  imaginary part `π/ln λ`: `tet --plog 20 e -5` is
+  `−2.3359088656502803466 + 1.6838380783562994901i`.
+
+**The inverses.** `--plog` takes a real base above 1 and any value. The
+values of the tower have their heights at once (`1`, `0`, `−1` and the
+base: `0`, `−1`, `−2` and `1`). Any other value is followed backwards, by
+the super-logarithm, into the neighbourhood of the fixed point where its
+height can be read; the height that this gives is the one that is printed
+(with every period added it is a height too). A value that is not one of
+the pentation says so: above the fixed point that a base below `τ` rises
+to, `tet --plog 20 1.5 1.8` ends with `no height found: the backward orbit
+of the value under the super-logarithm does not come to the fixed point …`.
+`--proot` takes a real value above 1 and a real height above 0, and looks
+for the base among the real numbers above 1, where `b^^^h` grows with `b`;
+with the height 1 the base is the value itself, whatever it is. Both
+inverses are verified by computing the pentation of their answer again,
+and both are named like their models: `plog`, `proot`.
+
+**Zeration needs no mode.** Like the sum it is an operation of the
+arguments (§ 3.2), with one sign and four functions:
+
+| | meaning |
+|---|---|
+| `a∘b`, `zer(a, b)`, `hyp0(a, b)` | `b + 1`: the zeration of the sequence, the successor of its second operand |
+| `zlog(a, c)` | `c − 1`: its inverse, the `b` with `a∘b = c` |
+| `lzer(x, y, b)` | `log_b(b^x + b^y)`: logarithmic zeration, an operation of three operands outside the sequence |
+| `lzinv(x, y, b)` | `log_b(b^x − b^y)`: its inverse, the `w` with `lzer(w, y, b) = x` |
+
+```console
+$ tet -q 20 '3∘4' 1                     # b^^1 = b shows the argument
+5.0000000000000000000
+0
+$ tet -q 20 'zer(i, 2-3i) + zlog(0, 1/2)' 1
+2.5000000000000000000
+-3.0000000000000000000
+$ tet -q 20 'lzer(2, 3, e)' 1           # ln(e^2 + e^3)
+3.3132616875182228340
+0
+$ tet -q 20 'lzer(5, 5, 2)' 1           # with the base 2, a∘a is a + 1
+6.0000000000000000000
+0
+$ tet -q 20 'lzinv(3, 4, 2)' 1          # log_2(8 - 16) = 3 + (pi/ln 2) i
+3.0000000000000000000
+4.5323601418271938096
+```
+
+The first operand of `zer` and of `zlog` is computed and has to have a
+value, and nothing more is asked of it. `lzer` and `lzinv` take any complex
+operands and any base but 0 and 1, with principal logarithms; real
+operands with a positive base stay real, except for `lzinv` of a smaller
+power minus a larger one. Neither power is ever formed, so none can
+overflow (`lzer(1e30, 1, e)` is `1e30`), and `lzinv(x, x, b)` is refused:
+it would be the logarithm of zero.
+
+**Cost.** A pentation builds its function for the base and the precision
+of the run: about a second at 30 digits for the bases above `e^{1/e}`, a
+tenth of that below, 5 s at 80 digits and 11 s at 120. `--plog` costs the
+same for a real value and 4 to 15 s for a complex one, each step of whose
+way back is a super-logarithm. `--proot` builds a pentation for every base
+that it tries: 15 s. Inside an argument all of them cost twice that and
+more, because an argument is computed twice, with more digits (§ 3.2).
+The limits are in § 8.
+
 ---
 
 ## 4. Library usage
@@ -1191,6 +1497,10 @@ fn main() -> Result<(), String> {
     // each number as one complex argument
     let (re, im) = tetration::tetrate_complex_str("30", "2+i", "1/2")?;
     println!("(2+i)^^(1/2) = {re} + {im} i");
+    // pentation and its inverses, in the same two forms (§ 3.4)
+    let (value, _) = tetration::pentate_complex_str("30", "e", "0.5")?;
+    let (height, _) = tetration::plog_str("30", "2", "0", "65536", "0")?; // base, value -> 3
+    println!("e^^^0.5 = {value}, plog_2(65536) = {height}");
     Ok(())
 }
 ```
@@ -1199,7 +1509,9 @@ The string arguments are those of the command line: decimal numbers or
 constant expressions (§ 3.2). `tetrate_str`, `slog_str` and `sroot_str` take
 four real ones, the real and the imaginary part of each number;
 `tetrate_complex_str`, `slog_complex_str` and `sroot_complex_str` take two
-complex ones. `expression::complex` evaluates an argument to a given number
+complex ones. `pentate_str`, `plog_str`, `proot_str` and their `_complex_`
+forms are the same for pentation, and `pentation::{pentate, plog, proot}`
+take MPC numbers. `expression::complex` evaluates an argument to a given number
 of bits, `expression::real` one that has to be real, and `expression::pair`
 a real and an imaginary part.
 
@@ -1235,6 +1547,7 @@ Every row is subject to branch, domain, convergence and resource limits:
 | the base `η = e^{1/e}` itself | all complex heights; integers `≤ −2` are singular | Fatou coordinate of the parabolic fixed point `e` (§ 6.11) | equals an independent mpmath implementation in 40 digits at 13 heights; the limit of the bases on both sides, with one slope; `--slog` and `--sroot` |
 | real `b > η` | all complex heights that do not overflow; integers `≤ −2` are singular | Kneser theta mapping (§ 6.8); Kouznetsov only if that construction fails | `2^^0.5` matches the independent reference to 100 digits and `e^^0.5` to 100; several contours agree; tested from `1.44467` to `10^10000` |
 | inverses `--slog`, `--sroot` | see § 6.9 | closed form (regular bases), Newton continuation on the forward evaluators; the super-root of an integer height from 2 to 100 by a certified continuation | every result is checked by forward evaluation |
+| pentation `b^^^h` (`--pen`) and its inverses `--plog`, `--proot` | whole heights `≥ −2`: every base that has a tetration; all other complex heights: real `b > 1` | the tower of tetrations; the regular iteration of `x ↦ b^^x` at its real fixed point (§ 6.12) | equals an independent mpmath implementation in 35 digits at 54 heights of five bases, and in 33 digits at 15 penta-logarithms; Kouznetsov's constants; every inverse is checked by forward evaluation |
 | complex and negative bases whose primary fixed points both repel | all complex heights that do not overflow; cuts along the real axis left of `−2` | two-sided theta mapping (§ 6.10); Kouznetsov only if that construction fails | equals the Kneser solver on the real axis and five Cauchy-solver values; three or more contours agree to 30 digits at `−2`, `3+4i`, `−1+2i`, `−0.8+0.4i`; 182 of 182 scanned bases outside the region solved |
 | `Im(b) < 0` | reflected domain | Schwarz convention | same numerical limitations as the reflected case |
 | boundary band `0.95 ≤ \|λ\| ≤ 1.05` | case-dependent | attracting inverse germ below `\|λ\| = 1`; theta mappings above it | strict-attractor fringe covered; real bases down to `1.44467` (§ 6.8), complex bases from outside down to `\|λ\| − 1 = 10⁻¹²` in seconds where the argument of `λ` is not next to a low-order root of unity (§ 6.10), and up to `\|λ\| = 0.99999` from inside at a cost that grows towards `\|λ\| = 1`; below `\|λ\| = 1` a failed regular iteration is an error; the parabolic base `η` itself and neutral multipliers remain |
@@ -1245,6 +1558,55 @@ Every row is subject to branch, domain, convergence and resource limits:
 
 Numerically cross-checked, **not interval-certified**:
 
+* **Pentation and zeration (2 December 2026, § 6.12, § 1.4).**
+  *Independent references.* The definition of the pentation written
+  separately in mpmath at 60 digits (the fixed point of `b^^x` by a secant,
+  its Taylor coefficients there by the trapezoid rule on 176 points of a
+  circle, the Poincaré series from them, the normalization from the
+  backward orbit of 1), with the `tet` program of the day before for its
+  tetration, gives the 35 digits of `tet --pen` at 54 heights of the bases
+  `e`, 2, 10, `√2` and `1.5`: real heights from `−10` to `2.5` and the
+  complex heights `0.5 + 0.5i`, `−1.5 + 2i` and `−0.25 − i`. It gives the
+  33 digits of `tet --plog` at 15 values of the bases `e`, 2 and 10: real
+  ones on both sides of the fixed point, `2 + 3i` and `−0.5 + 0.25i`, whose
+  heights it finds by a backward orbit of its own.
+  *Kouznetsov's constants.* For the base `e` his paper prints
+  `L = −1.85035452902718`, `k = ln λ = 1.86573322821` and
+  `x₅ = 2.24817451898`, where the pentation is `F(x₅ + h)` and
+  `F(z) = L + e^{kz} + …`. Here `L = −1.8503545290271814185`,
+  `k = 1.8657332281358667793` and `x₅ = ln(c)/k = 2.2481745187287144112`:
+  his 15, 10 and 10 digits (his tetration carried about ten there).
+  Through the program alone, `e^^^(−60)` is `L` to 40 digits,
+  `(e^^^(−20) − L)/e^{k(x₅ − 20)}` is 1 within `10⁻¹³` with the long
+  constants and within `10⁻⁸` with the printed ones, and the values repeat
+  after the period `2πi/k`.
+  *Against the tetration.* `b^^^(h+1) = b^^(b^^^h)`, the right side by the
+  tetration of this crate, holds to 27 digits at twelve pairs: the bases
+  `η` (Fatou coordinate), `1.01`, `1.3` and `√2` (regular iteration),
+  `1.6`, 2, `e`, 10 and 100 (theta mapping), real and complex heights.
+  The whole heights are the tower for the bases 2, `e`, `η`, `1.2`, `0.5`,
+  `10⁻³`, `10³`, `−1.5`, `i` and `1.5 + 0.5i`.
+  *Across `e^{1/e}`.* The slope of `b^^^0.5` in the base, measured against
+  the value at `η` itself (Fatou coordinate), is `0.4466` from `η − 10⁻⁴`
+  (regular iteration) and from `η + 10⁻⁴` and `η + 10⁻³` (theta mapping):
+  three constructions of the tetration carry one differentiable pentation.
+  *The limit.* A base below `τ` rises to the middle fixed point of its
+  tetration: `tet --proot 20 1.5 1e6`, the base whose pentation at the
+  height `10⁶` is `1.5`, prints `1.3895802429924690754`, and so does
+  `tet --sroot 20 1.5 1.5`, the base with `b^^1.5 = 1.5`.
+  *Inverses.* `plog(b, b^^^h) = h` at eight pairs, complex heights among
+  them, and `proot(b^^^h, h) = b` at six, on both sides of `η` and at `η`
+  itself; `2^^^3 = 65536` and `3^^^2 = 3²⁷` exactly; the base with
+  `b^^b = 27`, `2.4266571960836675835`, through the tetration.
+  *Precisions.* `e^^^0.5` at 1, 2, 5, 12, 25, 50 and 80 digits and
+  `1.3^^^0.5` at 8, 30, 100 and 200 are roundings of one number.
+  *Zeration.* `lzer` and `lzinv` equal mpmath in 49 of 50 digits at 14
+  arguments, real and complex. At one of them, `lzinv(2 + 10⁻³⁰, 2, e)`,
+  the plain formula in mpmath at 60 digits is wrong from the 31st digit
+  on, the two powers cancelling, and the reference was taken at 150. The
+  laws of § 1.4 are tested as identities.
+  Tests: `tests/phase20_pentation.rs` (11), six unit tests of
+  `src/pentation.rs` and two of `src/expression.rs`.
 * **The base `e^{1/e}` itself (14 November 2026, § 6.11).**
   *Independent references.* The same definition written separately in
   mpmath, with its own exponentials and logarithms at 60 and 70 digits,
@@ -1770,6 +2132,21 @@ part does not guarantee a solvable or accurate near-cut case.
   the real cut of an even height the limit from above.)
 * **Negative integer heights `h ≤ −2`** for nondegenerate bases: no finite
   value consistent with the recurrence through `F(−1)=0`; honest error.
+* **Pentation outside the real bases above 1** has the whole heights from
+  `−2` on only; any other height is an error there (§ 6.12). Its cost is
+  that of the tetration of the base, many times over, so the bases next to
+  `η` are slow sooner: at 25 digits `η − 10⁻⁴` takes 4 s, `η − 10⁻⁶` 23 s
+  and `η − 10⁻⁹` 5 minutes; `η + 10⁻²` 6 s, `η + 10⁻³` 17 s, `η + 10⁻⁴`
+  53 s, `η + 10⁻⁵` 3 minutes, and `η + 10⁻⁶` gave no result in ten
+  minutes. A penta-root that lies so close to `η` without being `η` is
+  therefore out of reach; `η` itself is recognized. A large base costs
+  digits, because its fixed point lies `b⁻²` from the singular height
+  `−2`: `10⁴⁰` works with 160 digits more and takes 42 s, `10¹⁰⁰` gave no
+  result in ten minutes. A real value far below zero has no
+  penta-logarithm that could be told from the height of minus infinity
+  (`tet --plog 25 e -1e30`: error), and a value whose penta-root would be
+  such a base ends in an error of the pentation (`tet --proot 20 1e30
+  0.5`).
 * **Certified enclosures** — not implemented; every gate is a consistency
   check and the evidence is agreement between independent constructions.
 
@@ -3072,6 +3449,161 @@ coefficients. Not covered: the bases next to
 `η` on either side stay with the solvers of § 6.3 and § 6.8, whose cost
 grows towards it, and the other neutral bases (§ 8).
 
+### 6.12 Pentation: the regular iteration of the tetration (`src/pentation.rs`)
+
+Pentation iterates the tetration as the tetration iterates the power:
+`b^^^0 = 1`, `b^^^(h+1) = b^^(b^^^h)` (§ 1.4). The module stands on top of
+the solvers of § 6.2 to § 6.11 and uses them only through their values:
+none of them was changed for it.
+
+**Whole heights.** From `−2` on the recurrence alone gives the value:
+`−1`, `0`, `1`, `b`, and then tetrations of the base, each on top of the
+last, by the dispatcher of the tetration. A whole base that is not
+negative has whole numbers on the way, which are rounded to themselves, so
+that `2^^^3` is `65536` with every digit. An orbit that repeats exactly is
+counted by its period instead of walked (Brent's test, as in § 6.2).
+
+**The function.** For a real base above 1 the tetration `f(x) = b^^x` is
+real and increasing on `(−2, ∞)`, falls to minus infinity at `−2` and is 0
+at `−1`: `f(x) − x` changes its sign between the two. Its root `L` is a
+fixed point of the tetration with a slope `λ = f′(L)` above 1 (`4.78` for
+the base `1.5`, `5.17` for 2, `6.46` for `e`, `30.8` for 10, `10.1` for
+`1.01`; the program refuses a base where it finds otherwise). Around a
+repelling fixed point there is one function `P`, the Poincaré function,
+with
+
+```
+P(λw) = f(P(w)),     P(0) = L,     P′(0) = 1,
+```
+
+analytic at 0 and continued by the equation itself. `P(c λ^h)` then
+satisfies the recurrence of the pentation for every `c`, and tends to `L`
+as the height falls. With the one positive `c` that has `P(c) = 1`,
+
+```
+b^^^h = P(c λ^h).
+```
+
+This is the regular iteration of `f` at `L`: the same construction as the
+tetration of the bases below `e^{1/e}` (§ 6.3), one rank higher, where it
+is available for every real base above 1 because the fixed point is always
+there. For the base `e` it is Kouznetsov's natural pentation. Nothing is
+chosen in it: the fixed point is the only one that the downward recurrence
+runs into, and analyticity of the function of `λ^h` there leaves `c` alone
+free, which `b^^^0 = 1` fixes.
+
+**The construction**, for `d` working digits and `p` bits:
+
+1. *The tetration.* For a base above `e^{1/e}` one state of the theta
+   mapping (§ 6.8) is solved and evaluated at every point that is needed,
+   and refined where a point loses more digits than it has in reserve;
+   below, and at `e^{1/e}` itself, every value comes from the dispatcher
+   (regular iteration, Fatou coordinate), which costs little there.
+2. *The fixed point* is the root of `f(x) − x`: bracketed by halving the
+   distance to `−2` until the sign changes, then narrowed by regula falsi
+   with the Illinois correction and a bisection wherever two steps have
+   not halved the bracket, to `10^{−(d+2)}`.
+3. *The Taylor coefficients of `f` at `L`* come from its values on the
+   circle of the radius `(L + 2)/4` around `L` by a Fourier transform.
+   `f` is analytic up to its logarithmic singularity at `−2`, four radii
+   away, so the coefficient of the order `n` is `4^{−n}` of the function
+   on that circle, and `p/2 + 16` points (rounded up to a power of two)
+   leave what the higher orders fold onto the lower ones below the
+   precision. The values below the real axis are the conjugates of those
+   above. The coefficient of the order 1 is `λ`.
+4. *The series of `P`* follows from those: the equation of `P` gives
+   `p_n (λ^n − λ)` as a sum over the coefficients of the powers of
+   `P − L`, which are kept in a triangular table. `P` converges up to
+   about `λ(L + 2)` (the 87th coefficient puts the radius between `0.9`
+   and `1.04` of it for the five bases of § 5.1); the series is used on
+   the disk of an eighth of that, and ends after two terms in a row that
+   are below `2^{−(p+16)}` of the first one on its rim.
+5. *The series is accepted by its defect.* `P(λw) − f(P(w))` is measured
+   at eight points of the circle that `λ` takes onto the rim, with `f`
+   from the tetration itself, and must stay below `2·10^{−(d−2)}`. A
+   series that fails is tried on half the disk; one whose defect does not
+   fall with the disk is an error.
+6. *The normalization.* `−1` lies two steps below 1. It is followed
+   backwards by the inverse of `f` on the real line (logarithms and
+   exponentials bring a value into `(0, 1]`, where a root of `f` between
+   `−1` and 0 is its height) until it lies inside half the disk; Newton's
+   iteration on the series gives its coordinate `t`, and
+   `c = t λ^{steps + 2}`. The evaluation of the next item must then return
+   `−1` at the height `−2`.
+7. *A value* at the height `h` is `P` at `c λ^{h−n}`, with the smallest
+   `n` that brings this point into the disk, followed by `n` tetrations.
+   A height far to the left needs none, and where `c λ^h` leaves the range
+   of the numbers the value is `L` to every digit.
+
+**Digits.** Beside the orbit of a value a second one is computed, begun
+half of the working bits away. The distance of the two after each step,
+against the distance before, is the factor by which that tetration
+multiplies a relative error; a value on the way counts against the larger
+of itself and 1, being the height of the next tetration, the last one
+against itself. The largest growth of an error made anywhere on the way,
+with the lever of the series at its starting point and the error of `c`,
+is the conditioning of the result: when fewer than six digits of the
+guard are left behind the requested ones, the whole function is built
+again with that many digits more, and the inputs are read again at that
+precision (§ 4). Sixteen guard digits are there from the start, and more
+for the bases whose fixed point is hard to place: it lies about `b^{−2}`
+from the singular height `−2` for a large base and about `ln b` from `−1`
+for a base next to 1, which is `2 log₁₀ b` or `−log₁₀ ln b` digits, added
+to the working digits and again to the bits in which the points beside
+the fixed point are told apart. That count is an estimate; the measured
+loss and the gates of items 5 and 6 decide.
+
+**The penta-logarithm** follows the value backwards into the disk as item
+6 follows `−1`: a real value by the real inverse, where every step must
+come closer to `L` (a value above the fixed point that the pentation of a
+base below `τ` rises to never arrives, and is refused), a complex one by
+the principal super-logarithm of § 6.9, which may turn away from `L`
+first: it is given up when more than eight steps in a row bring no new
+least distance (of sixty values tried, none needed more than two). From
+the coordinate `t` of the point reached after `n` steps,
+
+```
+h = n + Log(t/c)/ln λ,
+```
+
+with the principal logarithm: a real value above `L` has a real height, a
+real value below it the imaginary part `π/ln λ`. The values of the tower
+(`1`, `0`, `−1`, `b`) are answered before anything is built. The result
+is verified: its pentation must return the value within what sixteen
+units of its last requested digit change.
+
+**The penta-root** is searched among the real bases above 1, in `ln b`,
+for a real value `z > 1` and a real height `h > 0`, where `b^^^h` grows
+with the base. `b = z` is one end of a bracket (`b^^^h` is at least `b`
+from the height 1 on and at most `b` below it; from the height 2 on
+`b = e·max(ln z, 1)` lies above the root already), doubling or halving
+finds the other, and a pentation beyond the range of the numbers counts
+as one above every value. The bracket is narrowed to `10^{−4}` of `ln b`
+with pentations of eight digits and finished by secant steps with
+pentations of the full precision, which stay within one width of the
+bracket. The slope of `ln b^^^h` in `ln b` at the root is the
+conditioning; the pentation of the result is computed once more and
+compared with the value. The base `e^{1/e}` is treated as in § 6.9: a
+value that is its pentation at the given height, within what a few units
+of the last digit of the base change (the slope comes from a base
+`2^{−10}` of it below), returns `e^{1/e}` at once, since no search can
+end there; inside a bracket that base becomes one of its ends, so that a
+root below it is not looked for among the bases just above it.
+
+**Zeration** needs no algorithm. `zer` and `zlog` add and subtract 1 with
+the rules of a sum of the expressions (§ 3.2): digits lost to
+cancellation are computed, and a zero that only cancels is refused.
+`lzer` and `lzinv` take the larger of the two powers out,
+`u + Log(1 ± e^{v−u})` with `u = x Log b` and `v = y Log b`, bring the sum
+back to the principal value and divide by `Log b`: no power is formed,
+and the logarithm sees the cancellation that the powers would hide.
+
+Cost: at 30 digits 1.3 s for a pentation of the bases 2, `e` or 10, of
+which the theta mapping takes most, and 0.1 s below `e^{1/e}`; 5 s at 80
+digits, 11 s at 120; `1.3^^^0.5` to 200 digits in 4 s and to 400 in 29 s.
+A penta-logarithm of a real value costs the same, of a complex value 4 to
+15 s; a penta-root 15 s. Not covered: § 5.3 and § 8.
+
 ---
 
 ## 7. Numerical honesty
@@ -3125,8 +3657,9 @@ affected inputs fail with an error instead.
    that is in doubt, the slower one stays.
 1. **A result is a converged value, never an approximation.** Every printed
    digit comes from a construction that converges to the function of § 1.2
-   (for `--slog` and `--sroot`: to a solution of `b^^h = z`) at the requested
-   precision. Linear, quadratic or any other interpolation or extrapolation
+   (for `--slog` and `--sroot`: to a solution of `b^^h = z`; for pentation:
+   to the function of § 1.4 and to a solution of `b^^^h = z`) at the
+   requested precision. Linear, quadratic or any other interpolation or extrapolation
    between known values, a truncated asymptotic formula, a fixed number of
    Richardson levels, a limit in place of a finite value, the value at a
    neighbouring base or height, and the value of a different tetration
@@ -3163,8 +3696,9 @@ affected inputs fail with an error instead.
 6. **Refuse rather than guess.** Singular heights, values off the principal
    branch, bases where the defining construction does not converge and
    results that fail their verification are errors that say why. Every
-   inverse is verified by computing `b^^h` again; the one exception, a height
-   that rounds to a singular height, is described in § 6.9.
+   inverse is verified by computing `b^^h` (or `b^^^h`) again; the one
+   exception, a height that rounds to a singular height, is described in
+   § 6.9.
 7. **Evidence for every extension.** A new regime needs a regression test
    whose digits were confirmed by an independent route (another
    construction, another contour, the functional equation at a higher
@@ -3208,6 +3742,7 @@ digits, and fails on any that is not permitted there by name.
 | `schroder::LongSeries`, `schroder::Anchor` | step and term counts (256, 4096) and cost weights that choose between the short series, the long series and Taylor jumps; the 65536 levels of the integer tower kept for the branch check | each choice is between methods that converge to the same value; the check can only reject |
 | `schroder::Proof`, `schroder::Trail` | the sixteenth kept in reserve in every comparison of a branch proof and the `2¹⁶` roundings of a height that the halves of a divided pair of samples keep; where samples are added (the bound `3π/4`, 64 parts of a gap, ladders by powers of two); 65536 offsets collected before they are sorted; 262144 samples per unit of height at most | the first two can only refuse a pair, and a refused pair gets more samples or ends in an error; the others set how densely a curve is sampled and when a chain is given up, never a value |
 | `parabolic::Fatou`, `dispatch::PARABOLIC_TOWER`, `inverse::sroot_parabolic` | 64 guard bits of the coefficients; the factor `3/2 + bits/4096` by which the circle of the series is smaller than the largest that reaches the precision, and its reductions by 7/8; eight points of the circle with a factor 4 between them; the 1024 levels up to which the tower of `η` is iterated; the `2⁴⁰` steps after which an orbit on the repelling side is given up; the window `2⁻²⁰` and the base `2⁻²⁴` below `η` for the slope of a super-root | they set the cost, or refuse: a series is accepted by its measured defect, a tower above 1024 levels is the same value by another exact route, and the slope only sets the tolerance of a comparison |
+| `pentation.rs` | 16 guard digits (`GUARD_DIGITS`), of which 6 must remain behind a result; the digits reserved for the place of the fixed point, an estimate from `ln b`; the circle of a quarter of the distance to `−2` with `bits/2 + 16` points; the disk of an eighth of `λ(L + 2)`, halved where the series fails; two terms in a row below `2^−(bits+16)`; the defect at eight points against `2·10^−(digits−2)`; the second orbit, half of the bits away; the 3 digits beyond the measured loss to which a tetration is refined; whole numbers of a tower up to `2^(bits−8)`; the 12 lost digits up to which a result keeps the bits of its inputs; eight steps of patience for a complex backward orbit; sixteen units of the last digit in the verification of an inverse; pentations of 8 digits and a bracket of `10⁻⁴` before the secant steps of a penta-root; the window `2⁻²⁰` and the base `2⁻¹⁰` of `η` below it for the slope where `η` is the root | they raise the precision, set the cost, or refuse: the series is accepted by its measured defect and the normalization by the value at `−2`, both with the tetration at the working precision; a loss that the reserve does not cover is measured and the function built again; the secant steps, the last root and every verification run at the full precision; the slope only sets the tolerance of a comparison |
 | `kouznetsov.rs` | `as_secs_f64` | timing output |
 | `examples/grid_runner.rs`, `examples/edge_runner.rs` | `f64` percentages of passing cells, `as_secs_f64` | statistics and timing output of the two test-grid tools; every value they print comes from the library |
 | `examples/test_w0.rs` | a working precision of 8 digits | a diagnostic that prints one Lambert W value at the precision it names; no result of the library passes through it |
@@ -3300,6 +3835,18 @@ The same contract opens `src/lib.rs`.
   There is no finite value at `h=−2` consistent with the nondegenerate
   recurrence through `F(−1)=0`. Base zero has only its integer convention;
   base one is the constant-function exception.
+* **Pentation** (§ 6.12) is the regular iteration of the tetration at its
+  real fixed point, for real bases above 1; every other base has the
+  tower of the whole heights only. Other pentations (another fixed point,
+  another condition at infinity) are other functions, and none of them is
+  offered. It is periodic with cuts (§ 3.4), so its inverse in the height
+  is many-valued: the penta-logarithm returns the height that the backward
+  orbit of the value reaches, and is an error where that orbit does not
+  arrive at the fixed point. Its accuracy rests on the tetration that it
+  is built from, with the same kind of evidence and no enclosure. Its cost
+  is that of this tetration many times over: whatever is slow there is
+  slower here (§ 5.3), and a height or a root that needs the tetration of
+  a base next to `η` may not end.
 * **Certification:** no interval/ball-arithmetic forward-error enclosure or
   global uniqueness certificate is produced. High working precision and
   residual gates are necessary safeguards, not substitutes for those proofs.
@@ -3381,6 +3928,9 @@ src/
   kneser_complex.rs  two-sided theta mapping: complex, negative, cut bases (§ 6.10)
   parabolic.rs       the base e^(1/e) itself: Fatou coordinate of its
                      parabolic fixed point (§ 6.11)
+  pentation.rs       pentation b^^^h, penta-logarithm and penta-root:
+                     regular iteration of the tetration at its real fixed
+                     point (§ 6.12)
   inverse.rs         super-logarithm and super-root (§ 6.9)
   integer_root.rs    the principal super-root at integer heights: a
                      certified continuation in disk arithmetic (§ 6.9)
@@ -3390,9 +3940,10 @@ src/
   fft.rs             big-float FFT cross-correlation kernels
   cnum.rs            complex-number helpers, parsing/formatting, env flags
   constants.rs       named constants at any precision (§ 3.2)
-  expression.rs      constant expressions for the textual inputs (§ 3.2)
+  expression.rs      constant expressions for the textual inputs (§ 3.2),
+                     zeration among them (§ 3.4)
   integer_height.rs  finite-precision integer towers and exact special cases
-tests/               phase1…phase19 plus Python plotting/Makefile regressions
+tests/               phase1…phase20 plus Python plotting/Makefile regressions
                      batteries (CLI, regions, Schröder, Kouznetsov,
                      regression witnesses incl. the t860 case)
 web/                 web page and HTTP API in front of the tet binary (§ 3.3):
@@ -3416,6 +3967,7 @@ $ cargo test --release --test phase16_kneser    # theta-mapping solver (about 30
 $ cargo test --release --test phase17_inverse   # --slog / --sroot (about 3 minutes)
 $ cargo test --release --test phase18_complex_kneser   # two-sided solver (about a minute)
 $ cargo test --release --test phase19_parabolic   # the base e^(1/e) itself (about 25 s)
+$ cargo test --release --test phase20_pentation   # pentation, its inverses, zeration (about 3 minutes)
 $ cargo test --release --test phase8_verification   # regression witnesses (about 80 s)
 $ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_plotting.py'
 $ cargo test --release --doc
@@ -3583,6 +4135,30 @@ digits on 16384 nodes in 5 minutes, then at 59 digits on 32768 nodes in
 are those of the fixture. `cargo clippy` and `cargo fmt --check` are
 clean, and the web server of § 3.3 passed its 56 tests.
 
+The run of 2 December was made on the tree with pentation and zeration
+(§ 6.12), which adds a module and leaves every solver as it was. The
+default tier passed, one target at a time with three test threads, 345
+tests in 19 targets: library 95 (six of them for `src/pentation.rs`, two
+for the zerations and the pentation of the expressions), phase 7 17,
+phase 10 28, phase 20 11 (in 3 minutes), every other target with the
+counts of 15 November, the grid runner 7 and the edge runner 4;
+`cargo clippy` and `cargo fmt --check` are clean, and the web server
+passed its 116 tests. New tests: `t2001` and `t2002` (54 values of five
+bases against the independent references), `t2003` (the functional
+equation with the tetration, the towers of ten bases, the errors of a
+tower beyond the range), `t2004` (Kouznetsov's constants, the period, the
+second real line), `t2005` (1 to 80 digits; four real numbers), `t2006`
+(15 penta-logarithms against the references, round trips, a complex
+value whose backward orbit turns away first, refusals), `t2007` and
+`t2008` (penta-roots of towers and round trips on both sides of `η` and
+at `η`), `t2009` (the modes of the program), `t2010` (what pentation does
+not take), `t2011` (zeration), and the unit tests named in § 5.1. Of the
+20 Python tests 19 passed: `test_static_and_install_paths_are_separate`
+expects the `install` recipe as it was before `make static install` (20
+November) and fails without this change as well. The slow suites 13–15
+and the Cauchy test of phase 11 were not repeated: nothing that they
+reach was changed.
+
 ## 11. References
 
 * D. Kouznetsov, *Solution of F(z+1) = exp(F(z)) in the complex
@@ -3610,9 +4186,25 @@ clean, and the web server of § 3.3 passed its 56 tests.
 * L. de Branges, *A proof of the Bieberbach conjecture*, Acta Math.
   **154** (1985), 137–152 (the coefficient bound `|c_n| ≤ n` of one-to-one
   functions, used for the tail of the long inverse series, § 6.3).
+* R. L. Goodstein, *Transfinite ordinals in recursive number theory*,
+  J. Symbolic Logic **12** (1947), 123–129 (the sequence of operations
+  with the successor as its rank 0, and the names tetration and pentation;
+  § 1.4).
+* D. Kouznetsov, *Evaluation of holomorphic ackermanns*, Applied and
+  Computational Mathematics **3**(6) (2014), 307–314.
+  [DOI:10.11648/j.acm.20140306.14](https://doi.org/10.11648/j.acm.20140306.14)
+  (the natural pentation of § 6.12, with its constants for the base `e`).
+* C. A. Rubtsov, G. F. Romerio, *Progress Report on Hyper-operations
+  (Zeration)*, NKS Forum IV (2007), and *Hyper-operations as a Tool for
+  Science and Engineering*, poster, ICM 2006, Madrid (zeration, its sign
+  `∘`, deltation and the delta numbers; § 1.4).
+* A. A. Bennett, *Note on an Operation of the Third Grade*, Annals of
+  Mathematics **17** (1915), 74–75 (the commutative hyperoperations, of
+  which logarithmic zeration is the rank below addition; § 1.4).
 * The [Tetration Forum](https://tetrationforum.org) — community
   discussions of Kneser's construction, Kouznetsov's method, and the
-  cut-segment branch structure that this project implements.
+  cut-segment branch structure that this project implements; for § 1.4 its
+  thread [Zeration](https://tetrationforum.org/showthread.php?tid=122).
 
 ## 12. License
 

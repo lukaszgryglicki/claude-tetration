@@ -82,8 +82,9 @@ fn rejected(message: impl Into<String>) -> Rejected {
 }
 
 /// The words that `tet` takes for flags wherever they stand.
-const FLAGS: [&str; 9] = [
-    "-q", "--quiet", "--silent", "--slog", "--ate", "--sroot", "--ssrt", "--help", "-h",
+const FLAGS: [&str; 12] = [
+    "-q", "--quiet", "--silent", "--slog", "--ate", "--sroot", "--ssrt", "--pen", "--plog",
+    "--proot", "--help", "-h",
 ];
 
 impl Job {
@@ -763,8 +764,8 @@ mod tests {
         }
         // A word that tet reads as a flag, or a control character, is no number.
         for word in [
-            "-q", "--slog", "--ate", "--sroot", "--ssrt", "--help", "-h", "--quiet", "2\n3",
-            "2\x00",
+            "-q", "--slog", "--ate", "--sroot", "--ssrt", "--pen", "--plog", "--proot", "--help",
+            "-h", "--quiet", "2\n3", "2\x00",
         ] {
             let error = job(&[("func", "tet"), ("base", word), ("height", "3")]).unwrap_err();
             assert_eq!(error.message, format!("base is not a number: {word:?}"));
